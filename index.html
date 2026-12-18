@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 模擬投資日誌</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#18202b;--mute:#667085;--line:#e4e7ec;--up:#d92d20;--down:#079455;--me:#2563eb;--bench:#98a2b3}
+@media(prefers-color-scheme:dark){:root{--bg:#0f141b;--card:#18202b;--fg:#e8ecf2;--mute:#98a2b3;--line:#2b3544;--up:#f97066;--down:#47cd89;--me:#60a5fa}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:820px;margin:auto;padding:16px}h1{font-size:22px;margin:8px 0}h2{font-size:17px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+.mute{color:var(--mute);font-size:13px}.up{color:var(--up)}.down{color:var(--down)}
+button{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:20px;padding:6px 18px;margin-right:6px;font:inherit;cursor:pointer}
+button.on{background:var(--me);border-color:var(--me);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.grid div{border:1px solid var(--line);border-radius:8px;padding:8px}.grid b{display:block;font-size:19px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}td:first-child,th:first-child{text-align:left}
+svg{width:100%;height:200px}a{color:var(--me)}details{margin:6px 0;border-bottom:1px solid var(--line);padding-bottom:6px}summary{cursor:pointer}
+</style>
+</head>
+<body><main>
+<h1>AI 模擬投資日誌</h1>
+<div class="mute" id="updated">讀取中…</div>
+<p id="tabs"></p>
+<div id="app"></div>
+<p class="mute">全部為模擬交易，不是投資建議。過去績效不代表未來表現。紅漲綠跌。</p>
+</main>
+<script>
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num=v=>v==null?"—":Number(v).toLocaleString("zh-TW",{maximumFractionDigits:2});
+const pct=v=>v==null?"—":`<span class="${v>0?"up":v<0?"down":""}">${v>0?"+":""}${v}%</span>`;
+const card=(title,body)=>`<section class="card"><h2>${title}</h2>${body}</section>`;
+const table=(head,rows)=>rows.length?`<div class="scroll"><table><tr>${head.map(h=>`<th>${h}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</table></div>`:'<div class="mute">目前沒有資料</div>';
+function chart(eq){
+  if(!eq||eq.length<2) return '<div class="mute">累積兩個交易日後顯示曲線</div>';
+  const a=eq.map(e=>(e.value/eq[0].value-1)*100), b=eq.map(e=>(e.bench/eq[0].bench-1)*100);
+  const lo=Math.min(0,...a,...b), hi=Math.max(0,...a,...b), y=v=>190-(v-lo)/((hi-lo)||1)*180;
+  const line=(d,c)=>`<polyline fill="none" stroke="var(${c})" stroke-width="2" vector-effect="non-scaling-stroke" points="${d.map((v,i)=>`${i/(d.length-1)*600},${y(v)}`).join(" ")}"/>`;
+  return `<svg viewBox="0 0 600 200" preserveAspectRatio="none"><line x1="0" x2="600" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)"/>${line(b,"--bench")}${line(a,"--me")}</svg>
+  <div class="mute"><span style="color:var(--me)">━ 策略</span>　<span style="color:var(--bench)">━ 大盤 ETF</span>　${eq[0].date} ～ ${eq.at(-1).date}，區間 ${num(lo)}% ～ ${num(hi)}%</div>`;
+}
+const boxes=s=>s&&s.value!=null?`<div class="grid">${[["總資產",num(s.value)],["累積報酬",pct(s.total_return)],["大盤同期",pct(s.bench_return)],["最大回撤",pct(s.max_drawdown)],["勝率",s.win_rate==null?"—":s.win_rate+"%"],["已實現損益",num(s.realized)],["交易次數",s.trades],["夏普值",num(s.sharpe)]].map(([k,v])=>`<div><span class="mute">${k}</span><b>${v}</b></div>`).join("")}</div>`:'<div class="mute">尚無統計</div>';
+let D, market="TW";
+function render(){
+  const m=D.config.markets[market], acct=D.accounts[market]||{positions:{},trades:[],pending:[],equity:[]};
+  const name=s=>`${esc(D.names[s]||s)} <span class="mute">${esc(s)}</span>`, act=a=>a==="buy"?"買進":"賣出";
+  const entries=D.journal.filter(j=>j.market===market).reverse(), j=entries[0];
+  document.getElementById("tabs").innerHTML=Object.entries(D.config.markets).map(([k,v])=>`<button class="${k===market?"on":""}" data-k="${k}">${esc(v.name)}</button>`).join("");
+  const refs=a=>(a||[]).map(x=>/^https?:/.test(x.link)?`<div class="mute">依據：<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a></div>`:"").join("");
+  const reviews=x=>(x.reviews||[]).map(r=>`<p><b>${name(r.symbol)}：${esc(r.verdict)}</b><br>${esc(r.reason)}<br><span class="mute">下次：${esc(r.lesson)}</span></p>`).join("");
+  const sectorCard=card("目前要關注的類股",(j&&j.sectors||[]).map(x=>`<p><b>${esc(x.name)}</b>（${esc(x.view)}）<br>${esc(x.reason)}<br><span class="mute">相關：${x.symbols.map(name).join("、")||"—"}</span></p>${refs(x.sources)}`).join("")||'<div class="mute">需要設定 AI 金鑰，執行後顯示</div>');
+  const pickCard=card("AI 推薦關注股票",(j&&j.picks||[]).map(x=>`<p><b>${name(x.symbol)}</b><br>${esc(x.reason)}<br><span class="mute">風險：${esc(x.risk)}</span></p>${refs(x.sources)}`).join("")||'<div class="mute">目前沒有推薦</div>');
+  const reviewCard=card("本次檢討",j&&(j.review||(j.reviews||[]).length)?`<p>${esc(j.review)}</p>${reviews(j)}`:'<div class="mute">有交易或預測結果後開始檢討</div>');
+  const analogyCard=card("這次像哪段歷史",(j&&j.analogies||[]).map(a=>`<p><b>${esc(a.date)}</b><br>相似：${esc(a.similar)}<br>不同：${esc(a.different)}<br>應用：${esc(a.apply)}</p>`).join("")||'<div class="mute">需要設定 AI 金鑰，執行後顯示</div>');
+  const book=(D.playbook||{})[market]||[], past=(D.experience||{})[market]||[];
+  const expCard=card("AI 的經驗",(book.length?book.map(r=>`<p>・${esc(r.rule)}<br><span class="mute">${esc(r.evidence)}</span></p>`).join(""):'<div class="mute">經驗手冊會在 AI 開始判斷後累積</div>')+
+    `<p class="mute">已記錄 ${((D.diary||{})[market]||[]).length} 天的親身經歷</p><details><summary>歷史事件經驗庫（${past.length} 件）</summary>${past.slice().reverse().map(e=>`<p><b>${esc(e.date)} ${esc(e.event)}</b><br>${Object.entries(e.moves).map(([k,v])=>`${esc(k)}：`+Object.entries(v).map(([n,x])=>`${n} ${pct(x)}`).join(" ")).join("<br>")}</p>`).join("")}</details>`);
+  const scan=`<p class="mute">本次 AI 掃描 ${(D.scanned||{})[market]||0} 檔${market==="TW"&&D.scan_failed?"。今天抓不到成交排行，沿用舊名單或只看自選股":""}</p>`;
+  const unknown=(D.unknown||[]).length?card("認不出來的股票",`<p>${D.unknown.map(esc).join("、")}</p><p class="mute">請在「我的股票.txt」改用代號。</p>`):"";
+  const orders=o=>o.map(x=>`<p><b>${act(x.action)} ${name(x.symbol)}</b>（比重 ${Math.round(x.weight*100)}%）<br>${esc(x.reason)}</p>${refs(x.sources)}`).join("")||"<p>沒有下單。</p>";
+  const thought=x=>`<p><b>情勢</b>（${esc(x.sentiment)}）：${esc(x.world)}</p>${orders(x.orders)}<p class="mute">${esc(x.hold_reason)}<br>決策來源：${esc(x.model)}</p>${x!==j&&x.review?`<p><b>檢討</b>：${esc(x.review)}</p>${reviews(x)}`:""}`;
+  const fc=(D.forecasts||{})[market]||[], latest=fc.length?fc[fc.length-1].base_date:null, fs=(D.forecast_stats||{})[market];
+  const forecastCard=card("下一個交易日預測",
+    table(["標的","方向","預估低點","預估高點"],fc.filter(f=>f.base_date===latest).map(f=>[name(f.symbol),`<span class="${f.direction==="漲"?"up":"down"}">${esc(f.direction)}</span>`,num(f.low),num(f.high)]))+
+    (latest?`<p class="mute">依 ${latest} 收盤資料預測下一個交易日</p>`+fc.filter(f=>f.base_date===latest).map(f=>`<div class="mute">・${name(f.symbol)}：${esc(f.reason)}</div>`).join(""):'<div class="mute">需要設定 AI 金鑰才會預測</div>')+
+    (fs?`<p><b>漲跌命中率 ${fs.hit_rate}%</b>（${fs.count} 次）；同期「全部猜漲」為 ${fs.always_up}%<br>高低點平均誤差 ${fs.range_err}%；「照抄前一天高低點」為 ${fs.naive_err}%</p><p class="mute">命中率要高過全部猜漲、誤差要低過照抄，才代表預測有用。次數少於 100 時，數字多半只是運氣。</p>`:"")+
+    table(["日期","標的","預測","實際","結果"],fc.filter(f=>f.result&&!f.result.void).slice(-30).reverse().map(f=>[f.result.date,name(f.symbol),`${esc(f.direction)} ${num(f.low)}～${num(f.high)}`,`${pct(f.result.chg)} ${num(f.result.low)}～${num(f.result.high)}`,f.result.hit==null?"平盤":f.result.hit?"✓ 中":"✗ 錯"])));
+  document.getElementById("app").innerHTML=unknown+scan+analogyCard+sectorCard+pickCard+reviewCard+expCard+forecastCard+
+    card("最新報價",table(["標的","收盤","漲跌","日期"],(D.quotes[market]||[]).map(q=>[`${esc(q.name)} <span class="mute">${esc(q.symbol)}</span>`,num(q.close),pct(q.chg),q.date+(q.live?" 盤中":"")]))+`<p class="mute">盤中報價約延遲 15 到 20 分鐘，每 30 分鐘更新；AI 的買賣判斷仍在收盤後做一次。</p>`)+
+    card(`${esc(D.config.investor_name)}的最新判斷`,j?thought(j):'<div class="mute">尚未做出決定</div>')+
+    card(`上線後實績（${m.currency}）`,boxes(D.stats[market])+chart(acct.equity))+
+    card("持股與待成交",table(["標的","股數","平均成本","現價","損益"],Object.entries(acct.positions).map(([s,p])=>[name(s),num(p.shares),num(p.cost/p.shares),num(p.last),pct(+((p.shares*p.last/p.cost-1)*100).toFixed(2))]))+
+      `<p class="mute">現金 ${num(acct.cash)}　待下次開盤成交：${acct.pending.map(o=>act(o.action)+" "+esc(D.names[o.symbol]||o.symbol)).join("、")||"無"}</p>`)+
+    card("交易紀錄",table(["日期","標的","動作","股數","價格","損益"],[...acct.trades].reverse().slice(0,50).map(t=>[t.date,name(t.symbol),act(t.action),num(t.shares),num(t.price),num(t.pnl)])))+
+    card("歷史回測（均線規則，不含 AI）",D.backtest[market]?boxes(D.backtest[market].stats)+chart(D.backtest[market].equity)+'<p class="mute">追蹤清單是現在挑的知名股票，回測成績會偏樂觀。</p>':'<div class="mute">資料不足</div>')+
+    card("過去的想法",entries.slice(1,20).map(x=>`<details><summary>${x.date}（${esc(x.sentiment)}）</summary>${thought(x)}</details>`).join("")||'<div class="mute">還沒有更早的紀錄</div>')+
+    card("新聞與論壇",Object.entries(D.feed_status).map(([src,n])=>`<details><summary>${esc(src)}（${n?`${n} 篇，讀到內文 ${D.news.filter(x=>x.source===src&&x.full).length} 篇`:"本次抓取失敗"}）</summary>${D.news.filter(x=>x.source===src).map(x=>`<div>・${/^https?:/.test(x.link)?`<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</div>`).join("")}</details>`).join(""));
+}
+document.getElementById("tabs").onclick=e=>{if(e.target.dataset.k){market=e.target.dataset.k;render();}};
+fetch("data.json?"+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{D=d;document.getElementById("updated").textContent="最後更新："+new Date(d.updated).toLocaleString("zh-TW");render();})
+.catch(()=>document.getElementById("updated").textContent="還沒有資料。請到 GitHub 的 Actions 頁面手動執行一次「更新資料」。");
+</script>
+</body></html>

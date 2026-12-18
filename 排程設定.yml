@@ -1,0 +1,30 @@
+name: 更新資料
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 1-5 * * 1-5"    # 台股盤中，每 30 分鐘（台北 09:00 到 13:30）
+    - cron: "17 7 * * 1-5"        # 台股收盤後（台北 15:17）
+    - cron: "*/30 13-21 * * 1-5"  # 美股盤中，每 30 分鐘
+    - cron: "17 22 * * 1-5"       # 美股收盤後（台北 06:17 左右）
+permissions:
+  contents: write
+concurrency:
+  group: update
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python main.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - run: |
+          git config user.name "stock-bot"
+          git config user.email "stock-bot@users.noreply.github.com"
+          git add data.json
+          git diff --cached --quiet || git commit -m "更新資料"
+          git push
