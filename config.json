@@ -5,7 +5,12 @@
     "gemini-3.8-flash",
     "gemini-3.5-flash-lite"
   ],
-  "max_position_pct": 0.25,
+  "max_position_pct": 0.15,
+  "max_picks": 8,
+  "max_holdings": 8,
+  "max_new_buys_per_day": 3,
+  "detail_count": 30,
+  "chart_count": 24,
   "markets": {
     "TW": {
       "name": "台股",
@@ -149,5 +154,6 @@
   "live_max_per_day": 3,
   "live_on_schedule": false,
   "start_now": true,
-  "fundamental_filter": true
+  "fundamental_filter": true,
+  "research_max_per_day": 10
 }

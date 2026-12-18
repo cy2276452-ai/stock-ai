@@ -114,7 +114,7 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
             techs[s] = t
             rows.append([s, n, t["close"], t["chg_1d"], t["chg_5d"], t["chg_20d"], t["rsi"], t["k"], t["vol_ratio"], t["trend"],
                          "、".join(p["name"] for p in t["patterns"])])
-    detail_syms = list(dict.fromkeys([*acct["positions"], *focus, *technical.shortlist(techs, 25)]))
+    detail_syms = list(dict.fromkeys([*acct["positions"], *focus, *technical.shortlist(techs, int(cfg.get("detail_count", 30)))]))
     detail = {s: {"名稱": m["stocks"].get(s, s), **technical.describe(techs[s])} for s in detail_syms if s in techs}
     holdings = {s: {"shares": p["shares"], "avg_cost": round(p["cost"] / p["shares"], 2), "last": p["last"], "opened": p.get("opened"), "held_days": sim.held_days(acct, p), "stop": p.get("stop"), "target": p.get("target"), "thesis": p.get("thesis"), "peak": p.get("peak")}
                 for s, p in acct["positions"].items()}
@@ -157,7 +157,7 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
 避免追高：標的今天已大漲 7% 以上，或 5 日漲幅超過 20%，除非有明確事件與停損位，否則不要買進，並在 reason 說明。
 技術分析：每個下單與推薦都要用白話解說 K 線與指標，寫出看到什麼型態、在趨勢的什麼位置、量能有沒有配合、指標是否互相印證，以及什麼情況代表判斷失效，並給出支撐、壓力與停損價。
 買賣點規則：每個 buy 都要給買進區間（不追高，現價高於區間上緣就先等、不下單）、停損價（設在型態低點或關鍵均線下方，虧損不超過 8%）、停利價（至少是停損距離的 1.5 倍以上）。每個 sell 都要說清楚為什麼賣（停損、停利、趨勢轉弱、消息面改變或換股）以及賣在這個價位的理由。程式會複查：風險報酬比低於 1.5 的買單會被取消，下單金額會依停損距離縮小，使停損時虧損不超過總資產 1.5%。plain 欄位寫給完全沒看過股票的新手，禁止直接丟術語，要用生活化比喻。
-像真人一樣持股：你是波段投資人，買進後預設持有 2 到 8 週，不是每天進出。每次先逐一檢視每檔持股並寫進 hold_review：當初買進的理由（thesis）還成立嗎？成立就續抱，小幅波動不要賣，也不要因為賺了一點就急著賣。賣出時在 sell_type 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損，或其他，並說清楚理由。真人投資偶爾也會短進短出（例如消息利多追到急漲後見好就收、買錯了立刻認錯），只要有具體理由就可以，但要算進手續費與稅，不要為了動而動。每個 buy 都要寫 thesis（為什麼買、預期抱多久、什麼情況代表想錯了）。第一次買進程式會自動只買一半，論點仍在且走勢確認（回測支撐後轉強、或突破帶量）再加碼。ETF（台股 0050、0056、00878，美股 SPY、QQQ）和現金一樣是正式選項：大盤偏空或沒把握時可以用 ETF 或現金取代個股，目標是讓資金在風險可控下穩健成長，不是一定要打敗大盤。entry_view 要明確回答：現在該不該入場（含 ETF）、要分幾批、什麼訊號出現才加碼、什麼情況要退場。
+像真人一樣持股：你是波段投資人，買進後預設持有 2 到 8 週，不是每天進出。每次先逐一檢視每檔持股並寫進 hold_review：當初買進的理由（thesis）還成立嗎？成立就續抱，小幅波動不要賣，也不要因為賺了一點就急著賣。賣出時在 sell_type 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損，或其他，並說清楚理由。真人投資偶爾也會短進短出（例如消息利多追到急漲後見好就收、買錯了立刻認錯），只要有具體理由就可以，但要算進手續費與稅，不要為了動而動。每個 buy 都要寫 thesis（為什麼買、預期抱多久、什麼情況代表想錯了）。第一次買進程式會自動只買一半，論點仍在且走勢確認（回測支撐後轉強、或突破帶量）再加碼。ETF（台股 0050、0056、00878，美股 SPY、QQQ）和現金一樣是正式選項：大盤偏空或沒把握時可以用 ETF 或現金取代個股，目標是讓資金在風險可控下穩健成長，不是一定要打敗大盤。分散投資：持股最多 {int(cfg.get('max_holdings', 8))} 檔，單一標的不要太重，優先分散在不同類股，可搭配 ETF；沒把握的標的先小量。entry_view 要明確回答：現在該不該入場（含 ETF）、要分幾批、什麼訊號出現才加碼、什麼情況要退場。
 
 分析方法：逐篇讀內文，分辨已發生的事實、公司或官方說法、市場傳聞與個人意見；論壇貼文可信度最低。
 比對多個來源，想清楚事件如何影響營收、成本、資金或市場情緒，以及股價是否可能早已反應。
@@ -174,7 +174,7 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
  "reviews": [{{"symbol": "代號", "verdict": "正確 或 錯誤 或 尚未確定", "reason": "實際發生什麼、當初判斷為何對或錯", "lesson": "下次怎麼做"}}],
  "orders": [{{"symbol": "代號", "action": "buy 或 sell", "weight": 0到1, "reason": "引用具體新聞與數據說明原因，並寫出什麼情況代表判斷錯誤", "technical": "K線與技術面白話解說", "thesis": "只有 buy 填：一句話論點，為什麼買、預期持有多久、什麼情況代表想錯了", "sell_type": "只有 sell 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損 或 其他", "plain": "新手版：不用術語、國中生也聽得懂，2到4句，說清楚為什麼現在買或賣", "entry_note": "買在哪個價位比較好、為什麼，現價不理想要等什麼", "exit_plan": "之後什麼情況賣、賣在哪個價位、為什麼；若是賣出單，說明為什麼賣、賣在這個價的理由", "levels": {{"support": 支撐價, "resistance": 壓力價, "buy_low": 理想買進區下緣, "buy_high": 理想買進區上緣, "stop": 停損價, "target": 第一個停利價}}, "sources": [文章編號]}}],
  "hold_reason": "沒有下單或其他標的不動的原因", "headline": "一句白話總結今天的決定（給新手看，30字內）", "entry_view": {{"verdict": "分批入場 或 小量試單 或 先觀望 或 減碼防守", "reason": "為什麼現在是這個判斷", "triggers": "什麼訊號出現才加碼或進場、什麼情況要退場"}}, "hold_review": [{{"symbol": "每一檔持股都要有", "decision": "續抱 或 減碼 或 賣出", "reason": "當初的買進論點還成立嗎？用最新價格與消息說明", "watch": "接下來要盯什麼、什麼情況會改變決定"}}]{forecast_spec}}}
-{forecast_rule}sectors 列 2 到 4 個，picks 最多 5 檔（沒有值得推薦的就留空），下單需與推薦一致。
+{forecast_rule}sectors 列 2 到 4 個，picks 最多 {int(cfg.get('max_picks', 8))} 檔，盡量涵蓋不同類股，並且在合適時包含 ETF（沒有值得推薦的就留空），下單需與推薦一致。
 reviews 要涵蓋每一檔持股、最近賣出的交易，以及最近預測錯誤的標的；第一次沒有紀錄就留空。
 buy 的 weight 是投入金額占總資產比例；sell 的 weight 是賣出該持股的比例。"""
     body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}}
@@ -186,7 +186,7 @@ buy 的 weight 是投入金額占總資產比例；sell 的 weight 是賣出該�
                 r.raise_for_status()
                 parts = r.json()["candidates"][0]["content"]["parts"]
                 text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-                res = clean(json.loads(re.sub(r"^```(json)?|```$", "", text.strip())), m["stocks"])
+                res = clean(json.loads(re.sub(r"^```(json)?|```$", "", text.strip())), m["stocks"], int(cfg.get("max_picks", 8)))
                 harden(res, techs)
                 return res, model
             except Exception as e:
@@ -208,7 +208,7 @@ def levels(x):
     return out
 
 
-def clean(result, stocks):
+def clean(result, stocks, max_picks=8):
     """只保留格式正確、清單內標的的訂單。"""
     orders, seen = [], set()
     for o in result.get("orders") or []:
@@ -233,7 +233,7 @@ def clean(result, stocks):
                       for x in rows("sectors")][:4]
     out["hold_review"] = [text(x, "symbol", "decision", "reason", "watch") for x in rows("hold_review")]
     out["picks"] = [dict(text(x, "symbol", "reason", "risk", "technical", "plain", "entry_note", "exit_plan"), levels=levels(x), sources=x.get("sources"))
-                    for x in rows("picks") if x.get("symbol") in list(stocks)][:5]
+                    for x in rows("picks") if x.get("symbol") in list(stocks)][:max_picks]
     out["analogies"] = [text(x, "date", "similar", "different", "apply") for x in rows("analogies")][:3]
     out["playbook"] = [text(x, "rule", "evidence") for x in rows("playbook") if x.get("rule")][:20]
     out["reviews"] = [text(x, "symbol", "verdict", "reason", "lesson") for x in rows("reviews")]
@@ -326,7 +326,7 @@ def fund_check(sym, ctx):
 
 
 def limit_orders(acct, result, history, ctx):
-    """風控關卡：買：看大盤、看煞車、首次只買一半、總持股與同類股上限、財報前不買、每天最多新建兩檔。賣：不限制持有天數。被擋下的單記在 rejected。"""
+    """風控關卡：買：看大盤、看煞車、首次只買一半、總持股與同類股上限、財報前不買、每天最多新建 max_new_buys_per_day 檔、持股最多 max_holdings 檔。賣：不限制持有天數。被擋下的單記在 rejected。"""
     (regime_name, mult, cap), (bmult, bnote) = ctx["reg"], ctx["brk"]
     val = lambda p: p["shares"] * p["last"]
     total = acct["cash"] + sum(val(p) for p in acct["positions"].values())
@@ -356,8 +356,10 @@ def limit_orders(acct, result, history, ctx):
             no(o, fq[1])
         elif regime_name == "偏空" and o["levels"].get("rr", 0) < 2:
             no(o, "大盤偏空（跌破季線），只做風險報酬比 2 以上的單，這筆不夠。")
-        elif not pos and new_buys >= 2:
-            no(o, "今天已經開了兩檔新部位，其餘留到之後，不一次全進場。")
+        elif not pos and len(acct["positions"]) + new_buys >= ctx.get("max_holdings", 8):
+            no(o, f"持股已達 {ctx.get('max_holdings', 8)} 檔上限，要買新的得先賣掉一檔。")
+        elif not pos and new_buys >= ctx.get("max_new_buys", 3):
+            no(o, f"今天已經開了 {new_buys} 檔新部位，其餘留到之後，不一次全進場。")
         else:
             if not pos:
                 w *= 0.5  # 第一次只買計畫的一半，走勢確認後再加碼
@@ -545,7 +547,7 @@ def main(now=None):
         reg, brk = sim.regime(history.get(m["index"], [])), sim.brake(acct)
         total_now = acct["cash"] + sum(p["shares"] * p["last"] for p in acct["positions"].values())
         expo = sum(p["shares"] * p["last"] for p in acct["positions"].values()) / total_now
-        ctx = {"reg": reg, "brk": brk, "events": {}, "fund": data.setdefault("fundamentals", {}), "use_fund": cfg.get("fundamental_filter", True)}
+        ctx = {"reg": reg, "brk": brk, "events": {}, "max_new_buys": int(cfg.get("max_new_buys_per_day", 3)), "max_holdings": int(cfg.get("max_holdings", 8)), "fund": data.setdefault("fundamentals", {}), "use_fund": cfg.get("fundamental_filter", True)}
         data.setdefault("events", {})[market] = ctx["events"]
         data.setdefault("env", {})[market] = {"regime": reg[0], "cap": reg[2], "expo": round(expo, 3), "brake": brk[1]}
         mon = review.monthly(acct)[-6:]
@@ -640,7 +642,7 @@ def main(now=None):
         # 持股、推薦與下單標的的 K 線資料（含今天還沒收完的那一根）與技術面
         full = sim.with_today(history, raw)
         chart_syms = list(dict.fromkeys([*acct["positions"], *(p["symbol"] for p in latest.get("picks", [])),
-                                         *(o["symbol"] for o in latest.get("orders", [])), *m["watch"]]))[:16]
+                                         *(o["symbol"] for o in latest.get("orders", [])), *m["watch"]]))[:int(cfg.get("chart_count", 24))]
         data.setdefault("charts", {})[market] = {
             s: {"bars": [[b["date"], round(b["open"], 2), round(b["high"], 2), round(b["low"], 2), round(b["close"], 2),
                           int(b.get("volume") or 0)] for b in full[s][-70:]], "tech": technical.analyze(full[s])}

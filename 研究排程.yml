@@ -1,0 +1,34 @@
+name: 個股研究
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "要研究的股票代號或名稱（留空 = 只對舊預測的答案）"
+        default: ""
+  schedule:
+    - cron: "40 8 * * 1-5"    # 台股收盤後（台北 16:40）對答案
+    - cron: "40 22 * * 1-5"   # 美股收盤後對答案
+permissions:
+  contents: write
+concurrency:
+  group: research
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+      - run: python research.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SYMBOL: ${{ inputs.symbol }}
+      - run: |
+          git config user.name "stock-bot"
+          git config user.email "stock-bot@users.noreply.github.com"
+          git add research.json
+          git diff --cached --quiet || git commit -m "個股研究"
+          for i in 1 2 3; do git pull --rebase && git push && break; sleep 5; done
