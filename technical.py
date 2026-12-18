@@ -205,3 +205,16 @@ def shortlist(techs, n):
                 + (1 if t["rsi"] is not None and (t["rsi"] <= 30 or t["rsi"] >= 70) else 0))
     ranked = sorted(techs.items(), key=lambda kv: (-score(kv[1]), -(kv[1]["vol_ratio"] or 0)))
     return [s for s, _ in ranked[:n]]
+
+
+def plan(t):
+    """程式算的基準交易計畫（買進區間、停損、停利）。AI 給的價位不合理時用它。"""
+    if not t or not t.get("atr_pct"):
+        return None
+    c = t["close"]
+    atr = t["atr_pct"] / 100 * c
+    stop = min(max(c - 2 * atr, (t["lo20"] or 0) - 0.5 * atr), c - atr)
+    high = c * 1.005
+    low = min(max(min(t["ma20"] or c, c), c - 1.5 * atr, stop + 0.5 * atr), high)
+    return {"stop": round(stop, 2), "buy_low": round(low, 2), "buy_high": round(high, 2),
+            "target": round(c + 2 * (c - stop), 2)}

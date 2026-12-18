@@ -93,7 +93,7 @@ def get_news(feeds):
     return items, status
 
 
-def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events, playbook, focus, live=None):
+def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events, playbook, focus, live=None, env=""):
     m = cfg["markets"][market]
     rows, techs = [], {}
     for s, n in m["stocks"].items():
@@ -104,10 +104,10 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
                          "、".join(p["name"] for p in t["patterns"])])
     detail_syms = list(dict.fromkeys([*acct["positions"], *focus, *technical.shortlist(techs, 25)]))
     detail = {s: {"名稱": m["stocks"].get(s, s), **technical.describe(techs[s])} for s in detail_syms if s in techs}
-    holdings = {s: {"shares": p["shares"], "avg_cost": round(p["cost"] / p["shares"], 2), "last": p["last"], "opened": p.get("opened")}
+    holdings = {s: {"shares": p["shares"], "avg_cost": round(p["cost"] / p["shares"], 2), "last": p["last"], "opened": p.get("opened"), "held_days": sim.held_days(acct, p), "stop": p.get("stop"), "target": p.get("target"), "thesis": p.get("thesis"), "peak": p.get("peak")}
                 for s, p in acct["positions"].items()}
     pending = [{k: o[k] for k in ("symbol", "action", "weight")} for o in acct["pending"]]
-    journal = [{k: t[k] for k in ("date", "symbol", "action", "price", "pnl", "reason")} for t in acct["trades"][-15:]]
+    journal = [{k: t.get(k) for k in ("date", "symbol", "action", "price", "pnl", "reason", "after5", "after20")} for t in acct["trades"][-15:]]
     if not live:
         now_line = "這是收盤後的判斷。訂單會在下一個交易日開盤成交。"
     elif live["open"]:
@@ -122,6 +122,7 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
     prompt = f"""你是虛擬投資人「{cfg['investor_name']}」，風格：{cfg['investor_style']}。這是模擬交易。
 市場：{m['name']}，現金 {acct['cash']:.0f} {m['currency']}，單一標的上限 {cfg['max_position_pct']:.0%}。
 {now_line}
+{env}
 請你自己從下列市場股票中挑選，不需要使用者指定。
 
 {technical.GUIDE}
@@ -143,6 +144,8 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
 依今天的結果更新經驗手冊：保留仍有效的法則，修正或刪除被事實推翻的，最多 20 條。只有一次案例的要註明。
 避免追高：標的今天已大漲 7% 以上，或 5 日漲幅超過 20%，除非有明確事件與停損位，否則不要買進，並在 reason 說明。
 技術分析：每個下單與推薦都要用白話解說 K 線與指標，寫出看到什麼型態、在趨勢的什麼位置、量能有沒有配合、指標是否互相印證，以及什麼情況代表判斷失效，並給出支撐、壓力與停損價。
+買賣點規則：每個 buy 都要給買進區間（不追高，現價高於區間上緣就先等、不下單）、停損價（設在型態低點或關鍵均線下方，虧損不超過 8%）、停利價（至少是停損距離的 1.5 倍以上）。每個 sell 都要說清楚為什麼賣（停損、停利、趨勢轉弱、消息面改變或換股）以及賣在這個價位的理由。程式會複查：風險報酬比低於 1.5 的買單會被取消，下單金額會依停損距離縮小，使停損時虧損不超過總資產 1.5%。plain 欄位寫給完全沒看過股票的新手，禁止直接丟術語，要用生活化比喻。
+像真人一樣持股：你是波段投資人，買進後預設持有 2 到 8 週，不是每天進出。每次先逐一檢視每檔持股並寫進 hold_review：當初買進的理由（thesis）還成立嗎？成立就續抱，小幅波動不要賣，也不要因為賺了一點就急著賣。賣出時在 sell_type 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損，或其他，並說清楚理由。真人投資偶爾也會短進短出（例如消息利多追到急漲後見好就收、買錯了立刻認錯），只要有具體理由就可以，但要算進手續費與稅，不要為了動而動。每個 buy 都要寫 thesis（為什麼買、預期抱多久、什麼情況代表想錯了）。第一次買進程式會自動只買一半，論點仍在且走勢確認（回測支撐後轉強、或突破帶量）再加碼。
 
 分析方法：逐篇讀內文，分辨已發生的事實、公司或官方說法、市場傳聞與個人意見；論壇貼文可信度最低。
 比對多個來源，想清楚事件如何影響營收、成本、資金或市場情緒，以及股價是否可能早已反應。
@@ -154,11 +157,11 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
  "analogies": [{{"date": "歷史經驗庫的事件日期", "similar": "相似處", "different": "不同處", "apply": "這次怎麼應用"}}],
  "playbook": [{{"rule": "投資法則", "evidence": "哪些事件或交易支持它"}}],
  "sectors": [{{"name": "要關注的類股", "view": "偏多 或 中性 或 偏空", "reason": "事件如何傳導到這個類股", "symbols": ["股票表內相關代號"], "sources": [文章編號]}}],
- "picks": [{{"symbol": "股票表內代號", "reason": "推薦理由", "risk": "主要風險", "technical": "K線與技術面白話解說", "levels": {{"support": 支撐價, "resistance": 壓力價, "stop": 停損價}}, "sources": [文章編號]}}],
+ "picks": [{{"symbol": "股票表內代號", "reason": "推薦理由", "risk": "主要風險", "technical": "K線與技術面白話解說", "thesis": "只有 buy 填：一句話論點，為什麼買、預期持有多久、什麼情況代表想錯了", "sell_type": "只有 sell 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損 或 其他", "plain": "新手版：不用術語、國中生也聽得懂，2到4句，說清楚為什麼現在買或賣", "entry_note": "買在哪個價位比較好、為什麼，現價不理想要等什麼", "exit_plan": "之後什麼情況賣、賣在哪個價位、為什麼；若是賣出單，說明為什麼賣、賣在這個價的理由", "levels": {{"support": 支撐價, "resistance": 壓力價, "buy_low": 理想買進區下緣, "buy_high": 理想買進區上緣, "stop": 停損價, "target": 第一個停利價}}, "sources": [文章編號]}}],
  "review": "整體檢討",
  "reviews": [{{"symbol": "代號", "verdict": "正確 或 錯誤 或 尚未確定", "reason": "實際發生什麼、當初判斷為何對或錯", "lesson": "下次怎麼做"}}],
- "orders": [{{"symbol": "代號", "action": "buy 或 sell", "weight": 0到1, "reason": "引用具體新聞與數據說明原因，並寫出什麼情況代表判斷錯誤", "technical": "K線與技術面白話解說", "levels": {{"support": 支撐價, "resistance": 壓力價, "stop": 停損價}}, "sources": [文章編號]}}],
- "hold_reason": "沒有下單或其他標的不動的原因"{forecast_spec}}}
+ "orders": [{{"symbol": "代號", "action": "buy 或 sell", "weight": 0到1, "reason": "引用具體新聞與數據說明原因，並寫出什麼情況代表判斷錯誤", "technical": "K線與技術面白話解說", "thesis": "只有 buy 填：一句話論點，為什麼買、預期持有多久、什麼情況代表想錯了", "sell_type": "只有 sell 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損 或 其他", "plain": "新手版：不用術語、國中生也聽得懂，2到4句，說清楚為什麼現在買或賣", "entry_note": "買在哪個價位比較好、為什麼，現價不理想要等什麼", "exit_plan": "之後什麼情況賣、賣在哪個價位、為什麼；若是賣出單，說明為什麼賣、賣在這個價的理由", "levels": {{"support": 支撐價, "resistance": 壓力價, "buy_low": 理想買進區下緣, "buy_high": 理想買進區上緣, "stop": 停損價, "target": 第一個停利價}}, "sources": [文章編號]}}],
+ "hold_reason": "沒有下單或其他標的不動的原因", "headline": "一句白話總結今天的決定（給新手看，30字內）", "hold_review": [{{"symbol": "每一檔持股都要有", "decision": "續抱 或 減碼 或 賣出", "reason": "當初的買進論點還成立嗎？用最新價格與消息說明", "watch": "接下來要盯什麼、什麼情況會改變決定"}}]{forecast_spec}}}
 {forecast_rule}sectors 列 2 到 4 個，picks 最多 5 檔（沒有值得推薦的就留空），下單需與推薦一致。
 reviews 要涵蓋每一檔持股、最近賣出的交易，以及最近預測錯誤的標的；第一次沒有紀錄就留空。
 buy 的 weight 是投入金額占總資產比例；sell 的 weight 是賣出該持股的比例。"""
@@ -171,7 +174,9 @@ buy 的 weight 是投入金額占總資產比例；sell 的 weight 是賣出該�
                 r.raise_for_status()
                 parts = r.json()["candidates"][0]["content"]["parts"]
                 text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-                return clean(json.loads(re.sub(r"^```(json)?|```$", "", text.strip())), m["stocks"]), model
+                res = clean(json.loads(re.sub(r"^```(json)?|```$", "", text.strip())), m["stocks"])
+                harden(res, techs)
+                return res, model
             except Exception as e:
                 print(f"AI {model} 失敗: {e}", file=sys.stderr)
                 time.sleep(20)
@@ -181,7 +186,7 @@ buy 的 weight 是投入金額占總資產比例；sell 的 weight 是賣出該�
 def levels(x):
     lv = x.get("levels") if isinstance(x.get("levels"), dict) else {}
     out = {}
-    for k in ("support", "resistance", "stop"):
+    for k in ("support", "resistance", "stop", "buy_low", "buy_high", "target"):
         try:
             v = float(lv.get(k))
         except (TypeError, ValueError):
@@ -202,15 +207,18 @@ def clean(result, stocks):
         if sym in stocks and sym not in seen and action in ("buy", "sell") and 0 < weight <= 1:
             seen.add(sym)
             orders.append({"symbol": sym, "action": action, "weight": weight, "reason": str(o.get("reason", "")),
-                           "technical": str(o.get("technical", "")), "levels": levels(o), "sources": o.get("sources")})
+                           "technical": str(o.get("technical", "")), "levels": levels(o), "sources": o.get("sources"),
+                           **{k: str(o.get(k, "")) for k in ("plain", "entry_note", "exit_plan", "thesis", "sell_type")}})
     out = {k: str(result.get(k, "")) for k in ("world", "sentiment", "review", "hold_reason")}
     out["orders"] = orders
+    out["headline"] = str(result.get("headline", ""))
     rows = lambda key: [x for x in result.get(key) or [] if isinstance(x, dict)]
     text = lambda x, *keys: {k: str(x.get(k, "")) for k in keys}
     out["sectors"] = [dict(text(x, "name", "view", "reason"), sources=x.get("sources"),
                            symbols=[s for s in x.get("symbols") or [] if isinstance(s, str) and s in stocks])
                       for x in rows("sectors")][:4]
-    out["picks"] = [dict(text(x, "symbol", "reason", "risk", "technical"), levels=levels(x), sources=x.get("sources"))
+    out["hold_review"] = [text(x, "symbol", "decision", "reason", "watch") for x in rows("hold_review")]
+    out["picks"] = [dict(text(x, "symbol", "reason", "risk", "technical", "plain", "entry_note", "exit_plan"), levels=levels(x), sources=x.get("sources"))
                     for x in rows("picks") if x.get("symbol") in list(stocks)][:5]
     out["analogies"] = [text(x, "date", "similar", "different", "apply") for x in rows("analogies")][:3]
     out["playbook"] = [text(x, "rule", "evidence") for x in rows("playbook") if x.get("rule")][:20]
@@ -225,6 +233,130 @@ def clean(result, stocks):
             forecasts[sym] = {"symbol": sym, "direction": direction, "low": low, "high": high, "reason": str(f.get("reason", ""))}
     out["forecasts"] = list(forecasts.values())
     return out
+
+
+def harden(result, techs):
+    """程式複查價位：停損必須在現價下方且不太遠；風險報酬比太低或已追高的買單取消；依停損距離縮小下單金額。"""
+    for x in result["orders"] + result["picks"]:
+        t = techs.get(x["symbol"])
+        base = technical.plan(t) if t else None
+        if not base or x.get("action") == "sell":
+            continue
+        c, lv = t["close"], x["levels"]
+        if not 0 < lv.get("stop", 0) < c or c - lv["stop"] > c * 0.12:
+            lv["stop"] = base["stop"]
+        if not lv.get("target") or lv["target"] <= c:
+            lv["target"] = round(c + 2 * (c - lv["stop"]), 2)
+        if not (lv.get("buy_low") and lv.get("buy_high") and lv["buy_low"] <= lv["buy_high"]):
+            lv["buy_low"], lv["buy_high"] = base["buy_low"], base["buy_high"]
+        risk = c - lv["stop"]
+        lv["rr"] = round((lv["target"] - c) / risk, 2)
+        if "action" in x:
+            x["weight"] = round(min(x["weight"], 0.015 / (risk / c)), 3)  # 停損時虧損不超過總資產 1.5%
+    drop = [o for o in result["orders"] if o["action"] == "buy" and (
+        o["levels"].get("rr", 0) < 1.5 or techs[o["symbol"]]["close"] > o["levels"]["buy_high"] * 1.01)]
+    if drop:
+        result["orders"] = [o for o in result["orders"] if o not in drop]
+        result.setdefault("rejected", []).extend({"symbol": o["symbol"], "action": "buy", "reason": f"風險報酬比 {o['levels'].get('rr', '—')}（要 1.5 以上），或現價已高於買進區間，不追高，等回檔。"} for o in drop)
+        result["hold_reason"] += "｜程式取消這些買單：" + "、".join(
+            f"{o['symbol']}（風險報酬比 {o['levels'].get('rr', '—')}，或現價高於買進區間，等回檔再說）" for o in drop)
+
+
+def get_events(symbols):
+    """下一次財報日（抓得到才有；台股通常抓不到）。"""
+    out = {}
+    for s in symbols:
+        try:
+            cal = yf.Ticker(s).calendar
+            d = (cal.get("Earnings Date") or [None])[0] if isinstance(cal, dict) else None
+            if d:
+                out[s] = {"earnings": str(d)[:10]}
+        except Exception:
+            pass
+    return out
+
+
+def _corr(x, y):
+    n = min(len(x), len(y))
+    if n < 30:
+        return 0
+    x, y = x[-n:], y[-n:]
+    mx, my = sum(x) / n, sum(y) / n
+    sx, sy = sum((a - mx) ** 2 for a in x) ** .5, sum((b - my) ** 2 for b in y) ** .5
+    return sum((a - mx) * (b - my) for a, b in zip(x, y)) / (sx * sy) if sx and sy else 0
+
+
+def _rets(bars):
+    c = [b["close"] for b in bars[-61:]]
+    return [b / a - 1 for a, b in zip(c, c[1:])]
+
+
+def limit_orders(acct, result, history, ctx):
+    """風控關卡：買：看大盤、看煞車、首次只買一半、總持股與同類股上限、財報前不買、每天最多新建兩檔。賣：不限制持有天數。被擋下的單記在 rejected。"""
+    (regime_name, mult, cap), (bmult, bnote) = ctx["reg"], ctx["brk"]
+    val = lambda p: p["shares"] * p["last"]
+    total = acct["cash"] + sum(val(p) for p in acct["positions"].values())
+    expo = sum(val(p) for p in acct["positions"].values()) / total
+    held_w = {s: val(p) / total for s, p in acct["positions"].items()}
+    buys = [o for o in result["orders"] if o["action"] == "buy"]
+    ev = get_events([o["symbol"] for o in buys]) if buys else {}
+    ctx["events"].update(ev)
+    today, keep, rejected, new_buys = datetime.now(timezone.utc).date(), [], result.setdefault("rejected", []), 0
+    no = lambda o, why: rejected.append({"symbol": o["symbol"], "action": o["action"], "reason": why})
+    for o in sorted(result["orders"], key=lambda o: o["action"] != "sell"):
+        sym, pos = o["symbol"], acct["positions"].get(o["symbol"])
+        if o["action"] == "sell":
+            if not pos:
+                no(o, "沒有這檔持股")
+            else:
+                keep.append(o)  # 賣不賣由阿智判斷，不設最短持有天數
+            continue
+        w = o["weight"] * mult * bmult
+        near = ev.get(sym) and 0 <= (datetime.fromisoformat(ev[sym]["earnings"]).date() - today).days <= 3
+        if bmult == 0:
+            no(o, bnote)
+        elif near:
+            no(o, f"{ev[sym]['earnings']} 就要公布財報，結果不確定，財報前不新買。")
+        elif regime_name == "偏空" and o["levels"].get("rr", 0) < 2:
+            no(o, "大盤偏空（跌破季線），只做風險報酬比 2 以上的單，這筆不夠。")
+        elif not pos and new_buys >= 2:
+            no(o, "今天已經開了兩檔新部位，其餘留到之後，不一次全進場。")
+        else:
+            if not pos:
+                w *= 0.5  # 第一次只買計畫的一半，走勢確認後再加碼
+            w = min(w, cap - expo)
+            mine = _rets(history.get(sym, []))
+            related = sum(h for s, h in held_w.items() if s != sym and _corr(mine, _rets(history.get(s, []))) > 0.75)
+            w = min(w, 0.4 - related - held_w.get(sym, 0) * 0)
+            if w < 0.03:
+                no(o, f"買了會超過風控上限（大盤{regime_name}，總持股上限 {cap:.0%}，目前 {expo:.0%}；同走勢的股票合計上限 40%），不買。")
+                continue
+            o["weight"] = round(w, 3)
+            expo += w
+            new_buys += not pos
+            keep.append(o)
+    result["orders"] = keep
+
+
+def add_exits(acct, result, history, ctx):
+    """程式的最後一關：補價位、盯停損停利，再套用風控限制。"""
+    for o in result["orders"]:
+        if o["action"] == "buy" and not o.get("levels"):
+            base = technical.plan(technical.analyze(history.get(o["symbol"], [])))
+            if base:
+                o["levels"] = base
+    result["orders"] += sim.exit_orders(acct, history, {o["symbol"] for o in result["orders"]})
+    limit_orders(acct, result, history, ctx)
+
+
+def notify(text):
+    """選用：Telegram 推播（要設定 TELEGRAM_TOKEN 與 TELEGRAM_CHAT_ID）。"""
+    tok, chat = os.environ.get("TELEGRAM_TOKEN", "").strip(), os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if tok and chat and text:
+        try:
+            requests.post(f"https://api.telegram.org/bot{tok}/sendMessage", json={"chat_id": chat, "text": text[:3500]}, timeout=20)
+        except Exception as e:
+            print(f"推播失敗: {e}", file=sys.stderr)
 
 
 def attach_links(result, news):
@@ -285,7 +417,7 @@ def main(now=None):
         m["stocks"] = {s: names.get(s, s) for s in [*m["watch"], *cache.get(market, {}), *waiting]}
     data["experience"] = experience.build("經驗事件.json", data.get("experience", {}), get_history)
     data["quotes"], data["backtest"] = data.get("quotes", {}), data.get("backtest", {})
-    updated = 0
+    updated, notes = 0, []
 
     for market, m in cfg["markets"].items():
         symbols = list(dict.fromkeys([m["index"], m["benchmark"], *m["stocks"]]))
@@ -307,7 +439,21 @@ def main(now=None):
         today_bars = {s: b[-1] for s, b in raw.items() if b and b[-1]["date"] == today and s != m["index"]}
         # 帳戶從最新的收盤日開始，之後才累積實績
         acct = data["accounts"].setdefault(market, sim.new_account(m["cash"], dates[-2]))
+        n0, p0 = len(acct["trades"]), sorted((o["symbol"], o["action"]) for o in acct["pending"])
         sim.advance(acct, market, history, m["benchmark"], max_pct, calendar=m["index"])
+        for t in acct["trades"]:  # 賣出後 5、20 個交易日股價怎麼走：檢討有沒有賣太早
+            h = history.get(t["symbol"], [])
+            j = next((i for i, b in enumerate(h) if b["date"] >= t["date"]), None)
+            for n in (5, 20):
+                if t["action"] == "sell" and j is not None and f"after{n}" not in t and j + n < len(h):
+                    t[f"after{n}"] = round((h[j + n]["close"] / t["price"] - 1) * 100, 2)
+        # 對照組：同一份自選股，只用均線規則交易
+        racct = data.setdefault("rule", {}).setdefault(market, sim.new_account(m["cash"], dates[-2]))
+        sim.advance(racct, market, history, m["benchmark"], max_pct, calendar=m["index"])
+        if racct["decided"] != last_day and not open_now:
+            stamp = datetime.now(timezone.utc).isoformat()
+            racct["pending"] = [dict(o, created=stamp) for o in sim.rule_orders(racct, history, m["watch"], max_pct)]
+            racct["decided"] = last_day
 
         forecasts = data.setdefault("forecasts", {}).setdefault(market, [])
         sim.score_forecasts(market, forecasts, history)
@@ -325,8 +471,16 @@ def main(now=None):
         playbook = data.setdefault("playbook", {}).setdefault(market, [])
         past = [dict(f, result=f["result"]) for f in forecasts if f.get("result") and not f["result"].get("void")][-40:]
         lessons = [r["lesson"] for j in data["journal"] if j["market"] == market for r in j.get("reviews", [])][-20:]
+        reg, brk = sim.regime(history.get(m["index"], [])), sim.brake(acct)
+        total_now = acct["cash"] + sum(p["shares"] * p["last"] for p in acct["positions"].values())
+        expo = sum(p["shares"] * p["last"] for p in acct["positions"].values()) / total_now
+        ctx = {"reg": reg, "brk": brk, "events": {}}
+        data.setdefault("events", {})[market] = ctx["events"]
+        data.setdefault("env", {})[market] = {"regime": reg[0], "cap": reg[2], "expo": round(expo, 3), "brake": brk[1]}
+        env = (f"大盤環境：{reg[0]}（新買進比重 ×{reg[1]}，總持股上限 {reg[2]:.0%}，目前持股 {expo:.0%}）。{brk[1]}"
+               "偏空時要多留現金，寧可少做。")
         ask = lambda hist, live=None: ask_ai(cfg, key, market, acct, hist, news, memory, past, lessons,
-                                              data["experience"].get(market, []), playbook, m["watch"], live)
+                                              data["experience"].get(market, []), playbook, m["watch"], live, env)
 
         # 收盤後判斷：每個交易日一次。盤中不做，因為那時只有昨天的資料。
         if acct["decided"] != last_day and not open_now:
@@ -336,9 +490,10 @@ def main(now=None):
             else:
                 if not result:
                     result = {"world": "尚未設定 AI 金鑰，目前使用均線規則交易，不分析新聞。", "sentiment": "—", "review": "",
-                              "orders": sim.rule_orders(acct, history, m["watch"], max_pct), "hold_reason": "其他標的未符合均線進出場條件。"}
+                              "orders": [dict(o, sell_type="趨勢轉弱") for o in sim.rule_orders(acct, history, m["watch"], max_pct)], "hold_reason": "其他標的未符合均線進出場條件。"}
                     model = "均線規則"
                 created = datetime.now(timezone.utc).isoformat()
+                add_exits(acct, result, history, ctx)
                 attach_links(result, news)
                 acct["pending"] = [dict(o, created=created) for o in result["orders"]]
                 acct["decided"] = last_day
@@ -354,7 +509,9 @@ def main(now=None):
 
         # 按下更新按鈕：盤中以當下價立即交易，休市則更新待成交單
         status = data.setdefault("live_status", {})[market] = {"open": open_now, "time": hhmm, "note": ""}
-        if live_mode:
+        # 第一次執行剛好在盤中：阿智直接當場判斷、當場進場（config 的 start_now）
+        first = cfg.get("start_now", True) and acct["decided"] is None and not any(j["market"] == market for j in data["journal"])
+        if live_mode or (first and open_now):
             count = data.setdefault("live_count", {}).setdefault(market, {"date": today, "n": 0})
             if count["date"] != today:
                 count.update(date=today, n=0)
@@ -379,6 +536,7 @@ def main(now=None):
                     if result.get("playbook"):
                         data["playbook"][market] = result["playbook"]
                     result.pop("playbook", None)
+                    add_exits(acct, result, history, ctx)
                     attach_links(result, news)
                     if open_now:
                         execute_live(acct, market, result["orders"], today_bars, today, hhmm, max_pct)
@@ -419,10 +577,18 @@ def main(now=None):
         tested = {s: m["stocks"][s] for s in m["watch"]}
         data["backtest"][market] = sim.backtest(market, dict(m, stocks=tested), {s: history[s] for s in [m["benchmark"], *tested]}, max_pct)
         data.setdefault("scanned", {})[market] = sum(1 for s in m["stocks"] if history.get(s))
+        for t in acct["trades"][n0:]:
+            notes.append(f"{m['name']}｜{'買進' if t['action'] == 'buy' else '賣出'} {names.get(t['symbol'], t['symbol'])} {t['shares']:g} 股 @{t['price']}"
+                         + (f"（{t['kind']}）" if t.get("kind") else "") + f"\n{t['reason'][:80]}")
+        p1 = sorted((o["symbol"], o["action"]) for o in acct["pending"])
+        if p1 and p1 != p0:
+            notes.append(f"{m['name']}｜待成交：" + "、".join(f"{'買' if a == 'buy' else '賣'}{names.get(s, s)}" for s, a in p1))
 
     if not updated:
         sys.exit("兩個市場都抓不到股價，保留舊資料")
+    notify("\n\n".join(notes))
     data["stats"] = {k: sim.stats(a) for k, a in data["accounts"].items()}
+    data["rule_stats"] = {k: sim.stats(a) for k, a in data.get("rule", {}).items()}
     data["forecast_stats"] = {k: sim.forecast_stats(v) for k, v in data.get("forecasts", {}).items()}
     data["updated"] = now.isoformat()
     data["config"] = {"investor_name": cfg["investor_name"], "markets": cfg["markets"]}

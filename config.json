@@ -146,5 +146,6 @@
     "QQQ"
   ],
   "live_max_per_day": 3,
-  "live_on_schedule": false
+  "live_on_schedule": false,
+  "start_now": true
 }
