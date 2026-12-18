@@ -5,33 +5,45 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 模擬投資日誌</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--fg:#18202b;--mute:#667085;--line:#e4e7ec;--up:#d92d20;--down:#079455;--me:#2563eb;--bench:#98a2b3}
-@media(prefers-color-scheme:dark){:root{--bg:#0f141b;--card:#18202b;--fg:#e8ecf2;--mute:#98a2b3;--line:#2b3544;--up:#f97066;--down:#47cd89;--me:#60a5fa}}
+:root{--bg:#f6f7f9;--card:#fff;--fg:#18202b;--mute:#667085;--line:#e4e7ec;--up:#d92d20;--down:#079455;--me:#2563eb;--bench:#98a2b3;--ma60:#d97706;--lv:#7c3aed}
+@media(prefers-color-scheme:dark){:root{--bg:#0f141b;--card:#18202b;--fg:#e8ecf2;--mute:#98a2b3;--line:#2b3544;--up:#f97066;--down:#47cd89;--me:#60a5fa;--ma60:#fbbf24;--lv:#a78bfa}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif}
 main{max-width:820px;margin:auto;padding:16px}h1{font-size:22px;margin:8px 0}h2{font-size:17px;margin:0 0 8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
 .mute{color:var(--mute);font-size:13px}.up{color:var(--up)}.down{color:var(--down)}
 button{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:20px;padding:6px 18px;margin-right:6px;font:inherit;cursor:pointer}
-button.on{background:var(--me);border-color:var(--me);color:#fff}
+button.on,button.primary{background:var(--me);border-color:var(--me);color:#fff}button:disabled{opacity:.5;cursor:default}
+input{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);width:min(100%,360px)}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
 .grid div{border:1px solid var(--line);border-radius:8px;padding:8px}.grid b{display:block;font-size:19px}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right}td:first-child,th:first-child{text-align:left}
-svg{width:100%;height:200px}a{color:var(--me)}details{margin:6px 0;border-bottom:1px solid var(--line);padding-bottom:6px}summary{cursor:pointer}
+svg{width:100%;height:200px}svg.k{height:auto;aspect-ratio:600/240}a{color:var(--me)}details{margin:6px 0;border-bottom:1px solid var(--line);padding-bottom:6px}summary{cursor:pointer}
+.tag{display:inline-block;background:var(--line);border-radius:10px;padding:0 8px;font-size:12px;vertical-align:middle}
+.tech{background:var(--bg);border-radius:8px;padding:6px 10px}[hidden]{display:none!important}
 </style>
 </head>
 <body><main>
 <h1>AI 模擬投資日誌</h1>
 <div class="mute" id="updated">讀取中…</div>
+<p><button class="primary" id="refresh">立即更新，讓阿智重新判斷</button><span class="mute" id="status"></span> <a href="#" class="mute" id="tokclear" hidden>清除權杖</a></p>
+<section class="card" id="tokbox" hidden>
+<b>第一次使用：貼上 GitHub 權杖</b>
+<p class="mute">這個按鈕要請 GitHub 立刻執行一次更新，需要你的權杖。權杖只存在這個瀏覽器，不會寫進網頁或專案。建立方式請看使用教學第 7 步（只需要勾選這個專案的 Actions 讀寫）。</p>
+<input id="tokin" type="password" placeholder="github_pat_..." autocomplete="off"> <button class="primary" id="toksave">儲存並更新</button>
+</section>
 <p id="tabs"></p>
 <div id="app"></div>
 <p class="mute">全部為模擬交易，不是投資建議。過去績效不代表未來表現。紅漲綠跌。</p>
 </main>
 <script>
+const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const num=v=>v==null?"—":Number(v).toLocaleString("zh-TW",{maximumFractionDigits:2});
 const pct=v=>v==null?"—":`<span class="${v>0?"up":v<0?"down":""}">${v>0?"+":""}${v}%</span>`;
+const money=v=>`<span class="${v>0?"up":v<0?"down":""}">${v>0?"+":""}${num(v)}</span>`;
 const card=(title,body)=>`<section class="card"><h2>${title}</h2>${body}</section>`;
 const table=(head,rows)=>rows.length?`<div class="scroll"><table><tr>${head.map(h=>`<th>${h}</th>`).join("")}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</table></div>`:'<div class="mute">目前沒有資料</div>';
+const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},del:k=>{try{localStorage.removeItem(k)}catch(e){}}};
 function chart(eq){
   if(!eq||eq.length<2) return '<div class="mute">累積兩個交易日後顯示曲線</div>';
   const a=eq.map(e=>(e.value/eq[0].value-1)*100), b=eq.map(e=>(e.bench/eq[0].bench-1)*100);
@@ -40,17 +52,52 @@ function chart(eq){
   return `<svg viewBox="0 0 600 200" preserveAspectRatio="none"><line x1="0" x2="600" y1="${y(0)}" y2="${y(0)}" stroke="var(--line)"/>${line(b,"--bench")}${line(a,"--me")}</svg>
   <div class="mute"><span style="color:var(--me)">━ 策略</span>　<span style="color:var(--bench)">━ 大盤 ETF</span>　${eq[0].date} ～ ${eq.at(-1).date}，區間 ${num(lo)}% ～ ${num(hi)}%</div>`;
 }
+function candles(bars,lv){
+  if(!bars||bars.length<5) return "";
+  const W=600,H=240,PH=180,n=bars.length,step=W/n,bw=Math.max(2,step*.6),marks=Object.entries(lv||{});
+  const hi=Math.max(...bars.map(b=>b[2]),...marks.map(x=>x[1])), lo=Math.min(...bars.map(b=>b[3]),...marks.map(x=>x[1]));
+  const y=v=>8+(hi-v)/((hi-lo)||1)*(PH-16), vmax=Math.max(...bars.map(b=>b[5]),1);
+  const ma=k=>bars.map((_,i)=>i<k-1?null:bars.slice(i-k+1,i+1).reduce((s,b)=>s+b[4],0)/k);
+  const line=(arr,c)=>{const p=arr.map((v,i)=>v==null?null:`${((i+.5)*step).toFixed(1)},${y(v).toFixed(1)}`).filter(Boolean);return p.length>1?`<polyline fill="none" stroke="var(${c})" stroke-width="1.5" points="${p.join(" ")}"/>`:""};
+  const body=bars.map((b,i)=>{const x=(i+.5)*step,col=b[4]>=b[1]?"var(--up)":"var(--down)",vh=b[5]/vmax*48;
+    return `<line x1="${x}" x2="${x}" y1="${y(b[2])}" y2="${y(b[3])}" stroke="${col}"/><rect x="${x-bw/2}" y="${Math.min(y(b[1]),y(b[4]))}" width="${bw}" height="${Math.max(1,Math.abs(y(b[1])-y(b[4])))}" fill="${col}"/><rect x="${x-bw/2}" y="${H-vh}" width="${bw}" height="${vh}" fill="${col}" opacity=".35"/>`}).join("");
+  const names={support:"支撐",resistance:"壓力",stop:"停損"};
+  const lines=marks.map(([k,v])=>`<line x1="0" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--lv)" stroke-dasharray="4 3"/><text x="4" y="${y(v)-3}" font-size="11" fill="var(--lv)">${names[k]||k} ${num(v)}</text>`).join("");
+  return `<svg class="k" viewBox="0 0 ${W} ${H}">${body}${line(ma(20),"--me")}${line(ma(60),"--ma60")}${lines}</svg><div class="mute">近 ${n} 根日 K（${bars[0][0]} ～ ${bars[n-1][0]}）　<span style="color:var(--me)">━ 20 日均線</span>　<span style="color:var(--ma60)">━ 60 日均線</span>　下方柱狀為成交量${marks.length?"　虛線為阿智設定的價位":""}</div>`;
+}
 const boxes=s=>s&&s.value!=null?`<div class="grid">${[["總資產",num(s.value)],["累積報酬",pct(s.total_return)],["大盤同期",pct(s.bench_return)],["最大回撤",pct(s.max_drawdown)],["勝率",s.win_rate==null?"—":s.win_rate+"%"],["已實現損益",num(s.realized)],["交易次數",s.trades],["夏普值",num(s.sharpe)]].map(([k,v])=>`<div><span class="mute">${k}</span><b>${v}</b></div>`).join("")}</div>`:'<div class="mute">尚無統計</div>';
 let D, market="TW";
 function render(){
-  const m=D.config.markets[market], acct=D.accounts[market]||{positions:{},trades:[],pending:[],equity:[]};
+  const m=D.config.markets[market], acct=D.accounts[market]||{positions:{},trades:[],pending:[],equity:[],cash:0,initial:0};
   const name=s=>`${esc(D.names[s]||s)} <span class="mute">${esc(s)}</span>`, act=a=>a==="buy"?"買進":"賣出";
   const entries=D.journal.filter(j=>j.market===market).reverse(), j=entries[0];
-  document.getElementById("tabs").innerHTML=Object.entries(D.config.markets).map(([k,v])=>`<button class="${k===market?"on":""}" data-k="${k}">${esc(v.name)}</button>`).join("");
+  const charts=(D.charts||{})[market]||{}, live=(D.live||{})[market], ls=(D.live_status||{})[market];
+  $("tabs").innerHTML=Object.entries(D.config.markets).map(([k,v])=>`<button class="${k===market?"on":""}" data-k="${k}">${esc(v.name)}</button>`).join("");
   const refs=a=>(a||[]).map(x=>/^https?:/.test(x.link)?`<div class="mute">依據：<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a></div>`:"").join("");
   const reviews=x=>(x.reviews||[]).map(r=>`<p><b>${name(r.symbol)}：${esc(r.verdict)}</b><br>${esc(r.reason)}<br><span class="mute">下次：${esc(r.lesson)}</span></p>`).join("");
+  const lvTxt=l=>l&&Object.keys(l).length?`<div class="mute">${l.support?`支撐 ${num(l.support)}　`:""}${l.resistance?`壓力 ${num(l.resistance)}　`:""}${l.stop?`停損 ${num(l.stop)}`:""}</div>`:"";
+  const techLine=t=>t?`<div class="mute">趨勢 ${esc(t.trend)}｜RSI ${num(t.rsi)}｜KD ${num(t.k)}/${num(t.d)}${t.kd_cross?"（"+esc(t.kd_cross)+"）":""}｜MACD 柱 ${num(t.macd_hist)}${t.macd_cross?"（"+esc(t.macd_cross)+"）":""}｜布林位置 ${num(t.boll_pct)}%｜量比 ${num(t.vol_ratio)}</div>`:"";
+  const pats=t=>t&&t.patterns&&t.patterns.length?t.patterns.map(p=>`<div class="mute">・<b>${esc(p.name)}</b>（${esc(p.bias)}）：${esc(p.note)}</div>`).join(""):'<div class="mute">・今天的 K 棒沒有明顯的經典型態</div>';
+  const chartFor=(s,lv)=>{const c=charts[s];return c?`<div>${techLine(c.tech)}${pats(c.tech)}${candles(c.bars,lv)}</div>`:""};
+  const lvOf=s=>[...(j&&j.orders||[]),...(j&&j.picks||[])].find(x=>x.symbol===s&&x.levels&&Object.keys(x.levels).length);
+  const orders=(o,withChart)=>o.map(x=>`<p><b>${act(x.action)} ${name(x.symbol)}</b>（比重 ${Math.round(x.weight*100)}%）${x.status?` <span class="tag">${esc(x.status)}</span>`:""}<br>${esc(x.reason)}</p>${x.technical?`<p class="tech"><b>K 線解說：</b>${esc(x.technical)}</p>`:""}${lvTxt(x.levels)}${refs(x.sources)}${withChart?chartFor(x.symbol,x.levels):""}`).join("")||"<p>沒有下單。</p>";
+  const label=x=>x.kind?`${esc(x.kind)} ${esc(x.time)}`:"收盤判斷";
+  const thought=(x,withChart)=>`<p><span class="tag">${label(x)}</span> <b>情勢</b>（${esc(x.sentiment)}）：${esc(x.world)}</p>${orders(x.orders,withChart)}<p class="mute">${esc(x.hold_reason)}<br>決策來源：${esc(x.model)}</p>${x!==j&&x.review?`<p><b>檢討</b>：${esc(x.review)}</p>${reviews(x)}`:""}`;
+
+  // 阿智的持股
+  const rows=Object.entries(acct.positions).map(([s,p])=>{const px=live&&live.prices&&live.prices[s]!=null?live.prices[s]:p.last;return{s,p,px,val:p.shares*px,pl:p.shares*px-p.cost}});
+  const mv=rows.reduce((a,r)=>a+r.val,0), total=acct.cash+mv, unreal=rows.reduce((a,r)=>a+r.pl,0), since=acct.initial?+((total/acct.initial-1)*100).toFixed(2):0;
+  const todayTrades=acct.trades.filter(t=>t.live).slice(-5).reverse();
+  const holdCard=card(`${esc(D.config.investor_name)}的持股（${esc(m.currency)}）`,
+    `<div class="grid">${[["總資產",num(total)],["持股市值",num(mv)],["現金",num(acct.cash)],["未實現損益",money(+unreal.toFixed(2))],["上線以來",pct(since)]].map(([k,v])=>`<div><span class="mute">${k}</span><b>${v}</b></div>`).join("")}</div>`+
+    (rows.length?table(["標的","股數","成本均價","現價","市值","損益","占比"],rows.map(r=>[name(r.s),num(r.p.shares),num(r.p.cost/r.p.shares),num(r.px),num(r.val),`${money(+r.pl.toFixed(2))} ${pct(+((r.pl/r.p.cost)*100).toFixed(2))}`,`${num(r.val/total*100)}%`]))+rows.map(r=>`<details><summary>${name(r.s)} 的 K 線與技術分析</summary>${chartFor(r.s,(lvOf(r.s)||{}).levels)||'<div class="mute">還沒有這檔的 K 線資料</div>'}</details>`).join(""):
+      `<p>阿智目前空手，現金 100%。</p>${j&&j.hold_reason?`<p class="mute">${esc(j.hold_reason)}</p>`:""}`)+
+    `<p class="mute">待成交：${acct.pending.map(o=>`${act(o.action)} ${esc(D.names[o.symbol]||o.symbol)}`).join("、")||"無"}。${live?`持股以 ${new Date(live.time).toLocaleString("zh-TW")} 的價格估算（盤中報價約延遲 15 到 20 分鐘）。`:""}</p>`+
+    (todayTrades.length?`<p><b>最近的盤中成交</b></p>`+table(["日期","時間","標的","動作","股數","價格"],todayTrades.map(t=>[t.date,esc(t.time||""),name(t.symbol),act(t.action),num(t.shares),num(t.price)])):"")+
+    (acct.trades.length?"":`<p class="mute">上線後還沒有任何成交，所以報酬是 0。下方「最新報價」的漲跌是市場行情，不是阿智的損益。</p>`));
+  const statusCard=ls?`<p class="mute"><b>${esc(m.name)}${ls.open?"盤中":"休市中"}</b>（當地時間 ${esc(ls.time)}）${esc(ls.note||"")}</p>`:"";
   const sectorCard=card("目前要關注的類股",(j&&j.sectors||[]).map(x=>`<p><b>${esc(x.name)}</b>（${esc(x.view)}）<br>${esc(x.reason)}<br><span class="mute">相關：${x.symbols.map(name).join("、")||"—"}</span></p>${refs(x.sources)}`).join("")||'<div class="mute">需要設定 AI 金鑰，執行後顯示</div>');
-  const pickCard=card("AI 推薦關注股票",(j&&j.picks||[]).map(x=>`<p><b>${name(x.symbol)}</b><br>${esc(x.reason)}<br><span class="mute">風險：${esc(x.risk)}</span></p>${refs(x.sources)}`).join("")||'<div class="mute">目前沒有推薦</div>');
+  const pickCard=card("AI 推薦關注股票",(j&&j.picks||[]).map(x=>`<p><b>${name(x.symbol)}</b><br>${esc(x.reason)}<br><span class="mute">風險：${esc(x.risk)}</span></p>${x.technical?`<p class="tech"><b>K 線解說：</b>${esc(x.technical)}</p>`:""}${lvTxt(x.levels)}${refs(x.sources)}<details><summary>看 K 線圖</summary>${chartFor(x.symbol,x.levels)||'<div class="mute">沒有圖表資料</div>'}</details>`).join("")||'<div class="mute">目前沒有推薦</div>');
   const reviewCard=card("本次檢討",j&&(j.review||(j.reviews||[]).length)?`<p>${esc(j.review)}</p>${reviews(j)}`:'<div class="mute">有交易或預測結果後開始檢討</div>');
   const analogyCard=card("這次像哪段歷史",(j&&j.analogies||[]).map(a=>`<p><b>${esc(a.date)}</b><br>相似：${esc(a.similar)}<br>不同：${esc(a.different)}<br>應用：${esc(a.apply)}</p>`).join("")||'<div class="mute">需要設定 AI 金鑰，執行後顯示</div>');
   const book=(D.playbook||{})[market]||[], past=(D.experience||{})[market]||[];
@@ -58,27 +105,69 @@ function render(){
     `<p class="mute">已記錄 ${((D.diary||{})[market]||[]).length} 天的親身經歷</p><details><summary>歷史事件經驗庫（${past.length} 件）</summary>${past.slice().reverse().map(e=>`<p><b>${esc(e.date)} ${esc(e.event)}</b><br>${Object.entries(e.moves).map(([k,v])=>`${esc(k)}：`+Object.entries(v).map(([n,x])=>`${n} ${pct(x)}`).join(" ")).join("<br>")}</p>`).join("")}</details>`);
   const scan=`<p class="mute">本次 AI 掃描 ${(D.scanned||{})[market]||0} 檔${market==="TW"&&D.scan_failed?"。今天抓不到成交排行，沿用舊名單或只看自選股":""}</p>`;
   const unknown=(D.unknown||[]).length?card("認不出來的股票",`<p>${D.unknown.map(esc).join("、")}</p><p class="mute">請在「我的股票.txt」改用代號。</p>`):"";
-  const orders=o=>o.map(x=>`<p><b>${act(x.action)} ${name(x.symbol)}</b>（比重 ${Math.round(x.weight*100)}%）<br>${esc(x.reason)}</p>${refs(x.sources)}`).join("")||"<p>沒有下單。</p>";
-  const thought=x=>`<p><b>情勢</b>（${esc(x.sentiment)}）：${esc(x.world)}</p>${orders(x.orders)}<p class="mute">${esc(x.hold_reason)}<br>決策來源：${esc(x.model)}</p>${x!==j&&x.review?`<p><b>檢討</b>：${esc(x.review)}</p>${reviews(x)}`:""}`;
   const fc=(D.forecasts||{})[market]||[], latest=fc.length?fc[fc.length-1].base_date:null, fs=(D.forecast_stats||{})[market];
   const forecastCard=card("下一個交易日預測",
     table(["標的","方向","預估低點","預估高點"],fc.filter(f=>f.base_date===latest).map(f=>[name(f.symbol),`<span class="${f.direction==="漲"?"up":"down"}">${esc(f.direction)}</span>`,num(f.low),num(f.high)]))+
     (latest?`<p class="mute">依 ${latest} 收盤資料預測下一個交易日</p>`+fc.filter(f=>f.base_date===latest).map(f=>`<div class="mute">・${name(f.symbol)}：${esc(f.reason)}</div>`).join(""):'<div class="mute">需要設定 AI 金鑰才會預測</div>')+
     (fs?`<p><b>漲跌命中率 ${fs.hit_rate}%</b>（${fs.count} 次）；同期「全部猜漲」為 ${fs.always_up}%<br>高低點平均誤差 ${fs.range_err}%；「照抄前一天高低點」為 ${fs.naive_err}%</p><p class="mute">命中率要高過全部猜漲、誤差要低過照抄，才代表預測有用。次數少於 100 時，數字多半只是運氣。</p>`:"")+
     table(["日期","標的","預測","實際","結果"],fc.filter(f=>f.result&&!f.result.void).slice(-30).reverse().map(f=>[f.result.date,name(f.symbol),`${esc(f.direction)} ${num(f.low)}～${num(f.high)}`,`${pct(f.result.chg)} ${num(f.result.low)}～${num(f.result.high)}`,f.result.hit==null?"平盤":f.result.hit?"✓ 中":"✗ 錯"])));
-  document.getElementById("app").innerHTML=unknown+scan+analogyCard+sectorCard+pickCard+reviewCard+expCard+forecastCard+
-    card("最新報價",table(["標的","收盤","漲跌","日期"],(D.quotes[market]||[]).map(q=>[`${esc(q.name)} <span class="mute">${esc(q.symbol)}</span>`,num(q.close),pct(q.chg),q.date+(q.live?" 盤中":"")]))+`<p class="mute">盤中報價約延遲 15 到 20 分鐘，每 30 分鐘更新；AI 的買賣判斷仍在收盤後做一次。</p>`)+
-    card(`${esc(D.config.investor_name)}的最新判斷`,j?thought(j):'<div class="mute">尚未做出決定</div>')+
-    card(`上線後實績（${m.currency}）`,boxes(D.stats[market])+chart(acct.equity))+
-    card("持股與待成交",table(["標的","股數","平均成本","現價","損益"],Object.entries(acct.positions).map(([s,p])=>[name(s),num(p.shares),num(p.cost/p.shares),num(p.last),pct(+((p.shares*p.last/p.cost-1)*100).toFixed(2))]))+
-      `<p class="mute">現金 ${num(acct.cash)}　待下次開盤成交：${acct.pending.map(o=>act(o.action)+" "+esc(D.names[o.symbol]||o.symbol)).join("、")||"無"}</p>`)+
-    card("交易紀錄",table(["日期","標的","動作","股數","價格","損益"],[...acct.trades].reverse().slice(0,50).map(t=>[t.date,name(t.symbol),act(t.action),num(t.shares),num(t.price),num(t.pnl)])))+
-    card("歷史回測（均線規則，不含 AI）",D.backtest[market]?boxes(D.backtest[market].stats)+chart(D.backtest[market].equity)+'<p class="mute">追蹤清單是現在挑的知名股票，回測成績會偏樂觀。</p>':'<div class="mute">資料不足</div>')+
-    card("過去的想法",entries.slice(1,20).map(x=>`<details><summary>${x.date}（${esc(x.sentiment)}）</summary>${thought(x)}</details>`).join("")||'<div class="mute">還沒有更早的紀錄</div>')+
-    card("新聞與論壇",Object.entries(D.feed_status).map(([src,n])=>`<details><summary>${esc(src)}（${n?`${n} 篇，讀到內文 ${D.news.filter(x=>x.source===src&&x.full).length} 篇`:"本次抓取失敗"}）</summary>${D.news.filter(x=>x.source===src).map(x=>`<div>・${/^https?:/.test(x.link)?`<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</div>`).join("")}</details>`).join(""));
+  $("app").innerHTML=unknown+statusCard+holdCard+
+    card(`${esc(D.config.investor_name)}的最新判斷`,j?thought(j,true):'<div class="mute">尚未做出決定</div>')+
+    reviewCard+pickCard+sectorCard+analogyCard+expCard+forecastCard+scan+
+    card("最新報價（市場行情，不是阿智的損益）",table(["標的","價格","今日漲跌","日期"],(D.quotes[market]||[]).map(q=>[`${esc(q.name)} <span class="mute">${esc(q.symbol)}</span>`,num(q.close),pct(q.chg),q.date+(q.live?" 盤中":"")]))+`<p class="mute">盤中報價約延遲 15 到 20 分鐘，排程每 30 分鐘更新；按上方按鈕會立刻更新並讓阿智重新判斷。</p>`)+
+    card("交易紀錄",table(["日期","標的","動作","股數","價格","損益"],[...acct.trades].reverse().slice(0,50).map(t=>[t.date+(t.time?" "+esc(t.time):""),name(t.symbol),act(t.action),num(t.shares),num(t.price),num(t.pnl)])))+
+    card(`上線後實績（${esc(m.currency)}）`,boxes(D.stats[market])+chart(acct.equity))+
+    card("過去的想法",entries.slice(1,20).map(x=>`<details><summary>${esc(x.date)} ${label(x)}（${esc(x.sentiment)}）</summary>${thought(x,false)}</details>`).join("")||'<div class="mute">還沒有更早的紀錄</div>')+
+    card("新聞與論壇",Object.entries(D.feed_status).map(([src,n])=>`<details><summary>${esc(src)}（${n?`${n} 篇，讀到內文 ${D.news.filter(x=>x.source===src&&x.full).length} 篇`:"本次抓取失敗"}）</summary>${D.news.filter(x=>x.source===src).map(x=>`<div>・${/^https?:/.test(x.link)?`<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</div>`).join("")}</details>`).join(""))+
+    `<details class="card"><summary><b>規則策略的歷史回測（不是阿智的成績）</b></summary>${D.backtest[market]?boxes(D.backtest[market].stats)+chart(D.backtest[market].equity)+'<p class="mute">這是用固定的均線規則，對過去兩年資料模擬的結果，不含 AI，也不是上線後的實績。追蹤清單是現在挑的股票，成績會偏樂觀。</p>':'<div class="mute">資料不足</div>'}</details>`;
 }
-document.getElementById("tabs").onclick=e=>{if(e.target.dataset.k){market=e.target.dataset.k;render();}};
-fetch("data.json?"+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).then(d=>{D=d;document.getElementById("updated").textContent="最後更新："+new Date(d.updated).toLocaleString("zh-TW");render();})
-.catch(()=>document.getElementById("updated").textContent="還沒有資料。請到 GitHub 的 Actions 頁面手動執行一次「更新資料」。");
+function show(d){D=d;$("updated").textContent="最後更新："+new Date(d.updated).toLocaleString("zh-TW");render();}
+
+// ---- 更新按鈕：請 GitHub 立刻執行一次更新（權杖只存在這個瀏覽器）----
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const repoName=()=>{const s=store.get("repo");if(s)return s;const h=location.hostname.match(/^(.+)\.github\.io$/),p=location.pathname.split("/")[1];return h&&p?`${h[1]}/${p}`:null};
+const gh=(path,opt={})=>fetch("https://api.github.com"+path,{cache:"no-store",...opt,headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",Authorization:"Bearer "+store.get("ghtoken"),...(opt.headers||{})}});
+async function refresh(){
+  const btn=$("refresh"),st=$("status");
+  let repo=repoName();
+  if(!repo){repo=(prompt("請輸入 GitHub 專案（帳號/專案名，例如 abc/stock-ai）")||"").trim();if(!repo)return;store.set("repo",repo)}
+  if(!store.get("ghtoken")){$("tokbox").hidden=false;$("tokin").focus();return}
+  $("tokbox").hidden=true;btn.disabled=true;
+  const fail=m=>{st.textContent="　"+m;btn.disabled=false};
+  try{
+    const t0=Date.now();
+    st.textContent="　送出更新要求…";
+    const info=await gh(`/repos/${repo}`);
+    if(info.status===401){store.del("ghtoken");$("tokclear").hidden=true;return fail("權杖無效或已過期，請重新貼上。")}
+    if(!info.ok)return fail(`找不到專案 ${repo}，或權杖沒有這個專案的權限。`);
+    const branch=(await info.json()).default_branch||"main";
+    const r=await gh(`/repos/${repo}/actions/workflows/update.yml/dispatches`,{method:"POST",body:JSON.stringify({ref:branch,inputs:{mode:"live"}})});
+    if(r.status!==204){
+      if(r.status===422)return fail("排程檔還是舊版（沒有 mode 設定），請用新的排程設定.yml 更新 update.yml。");
+      if(r.status===404)return fail("找不到 update.yml，請確認檔名是 .github/workflows/update.yml。");
+      return fail("權限不足，權杖需要這個專案的 Actions 讀寫權限。");
+    }
+    for(let i=0;i<80;i++){
+      await wait(i?8000:4000);
+      const list=await gh(`/repos/${repo}/actions/workflows/update.yml/runs?event=workflow_dispatch&per_page=5`);
+      if(!list.ok)continue;
+      const run=(await list.json()).workflow_runs.find(x=>Date.parse(x.created_at)>=t0-60000);
+      if(!run){st.textContent="　等待 GitHub 開始執行…";continue}
+      if(run.status!=="completed"){st.textContent=run.status==="queued"?"　排隊中…":"　阿智正在讀行情與新聞，通常需要幾分鐘…";continue}
+      if(run.conclusion!=="success")return fail("更新失敗，請到 GitHub 的 Actions 頁面查看錯誤："+run.html_url);
+      const f=await gh(`/repos/${repo}/contents/data.json?ref=${branch}`,{headers:{Accept:"application/vnd.github.raw+json"}});
+      if(!f.ok)return fail("更新完成，但讀取資料失敗，請重新整理頁面。");
+      show(JSON.parse(await f.text()));st.textContent="　已更新完成";btn.disabled=false;return;
+    }
+    fail("等太久了，請稍後重新整理頁面。");
+  }catch(e){fail("發生錯誤："+e.message)}
+}
+$("refresh").onclick=refresh;
+$("toksave").onclick=()=>{const v=$("tokin").value.trim();if(!v)return;store.set("ghtoken",v);$("tokin").value="";$("tokclear").hidden=false;refresh()};
+$("tokclear").onclick=e=>{e.preventDefault();store.del("ghtoken");$("tokclear").hidden=true;$("status").textContent="　已清除權杖"};
+$("tokclear").hidden=!store.get("ghtoken");
+$("tabs").onclick=e=>{if(e.target.dataset.k){market=e.target.dataset.k;render();}};
+fetch("data.json?"+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).then(show)
+.catch(()=>$("updated").textContent="還沒有資料。請到 GitHub 的 Actions 頁面手動執行一次「更新資料」。");
 </script>
 </body></html>

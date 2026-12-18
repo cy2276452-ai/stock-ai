@@ -28,8 +28,27 @@ def new_account(cash, start):
             "equity": [], "last_date": start, "decided": None}
 
 
-def fill(acct, market, order, price, date, max_pct, prices):
-    """依比重下單。buy 的 weight 是目標投入占總資產比例；sell 的 weight 是賣出持股比例。"""
+SESSION_END = {"TW": time(13, 30), "US": time(16, 0)}
+
+
+def is_open(market, now, index_bars):
+    """現在是不是交易時段。指數今天有資料才算（避開假日）。"""
+    local = now.astimezone(ZONES[market])
+    return (local.weekday() < 5 and OPEN[market] <= local.time() < SESSION_END[market]
+            and bool(index_bars) and index_bars[-1]["date"] == local.date().isoformat())
+
+
+def with_today(history, raw):
+    """把尚未收完的今日 K 棒接到歷史資料後面（盤中判斷用）。"""
+    out = {}
+    for s, h in history.items():
+        r = raw.get(s) or []
+        out[s] = (h + [r[-1]]) if h and r and r[-1]["date"] > h[-1]["date"] else h
+    return out
+
+
+def fill(acct, market, order, price, date, max_pct, prices, extra=None):
+    """依比重下單。buy 的 weight 是目標投入占總資產比例；sell 的 weight 是賣出持股比例。成交回傳 True。"""
     sym = order["symbol"]
     pos = acct["positions"].get(sym)
     weight = max(0.0, min(1.0, float(order.get("weight", 0))))
@@ -39,24 +58,25 @@ def fill(acct, market, order, price, date, max_pct, prices):
         budget = min(total * min(weight, max_pct), total * max_pct - held, acct["cash"] * 0.995)
         shares = int(budget // price)  # 允許零股
         if shares <= 0:
-            return
+            return False
         amount = shares * price
         cost = amount + fee(market, sym, "buy", amount)
         if cost > acct["cash"]:
-            return
+            return False
         acct["cash"] -= cost
         if pos:
             pos["shares"] += shares
             pos["cost"] += cost
+            pos["opened"] = date
         else:
-            acct["positions"][sym] = {"shares": shares, "cost": cost, "last": price}
+            acct["positions"][sym] = {"shares": shares, "cost": cost, "last": price, "opened": date}
         pnl = None
     else:
         if not pos or weight <= 0:
-            return
+            return False
         shares = pos["shares"] if weight >= 0.999 else int(pos["shares"] * weight)
         if shares <= 0:
-            return
+            return False
         amount = shares * price
         f = fee(market, sym, "sell", amount)
         part = pos["cost"] * shares / pos["shares"]
@@ -66,18 +86,42 @@ def fill(acct, market, order, price, date, max_pct, prices):
         pos["cost"] -= part
         if pos["shares"] <= 1e-9:
             del acct["positions"][sym]
-    acct["trades"].append({"date": date, "symbol": sym, "action": order["action"], "shares": shares,
-                           "price": round(price, 2), "pnl": pnl, "reason": order.get("reason", "")})
+    trade = {"date": date, "symbol": sym, "action": order["action"], "shares": shares,
+             "price": round(price, 2), "pnl": pnl, "reason": order.get("reason", "")}
+    trade.update(extra or {})
+    acct["trades"].append(trade)
+    return True
 
 
-def advance(acct, market, history, benchmark, max_pct):
+def fill_pending(acct, market, today, date, max_pct):
+    """以當天開盤價成交待辦單。只有「下單時間早於開盤」的單才會成交，避免偷看未來。"""
+    opened = datetime.combine(datetime.fromisoformat(date).date(), OPEN[market], ZONES[market])
+    opens = {s: b["open"] for s, b in today.items()}
+    waiting = []
+    for order in sorted(acct["pending"], key=lambda o: o["action"] != "sell"):  # 先賣後買
+        if datetime.fromisoformat(order["created"]) < opened and order["symbol"] in today:
+            fill(acct, market, order, today[order["symbol"]]["open"], date, max_pct, opens)
+        else:
+            waiting.append(order)
+    acct["pending"] = waiting
+
+
+def advance(acct, market, history, benchmark, max_pct, calendar=None):
     """逐日處理新的 K 棒：股利/分割 -> 以開盤價成交待辦單 -> 以收盤價計算資產。
 
-    待辦單只會在「下單時間之後才開盤」的交易日成交，避免偷看未來。
+    calendar 是備用的交易日來源（指數），基準 ETF 少一天資料時不會跳過那一天。
     """
     index = {s: {b["date"]: b for b in bars} for s, bars in history.items()}
-    for date in [b["date"] for b in history.get(benchmark, []) if b["date"] > acct["last_date"]]:
+    dates = {b["date"] for b in history.get(benchmark, [])}
+    if calendar:
+        dates |= {b["date"] for b in history.get(calendar, [])}
+    for date in sorted(d for d in dates if d > acct["last_date"]):
         today = {s: d[date] for s, d in index.items() if date in d}
+        bench_bar = today.get(benchmark)
+        split = bench_bar.get("split") if bench_bar else 0
+        if split:  # 大盤 ETF 分割時，同步調整已記錄的基準價
+            for e in acct["equity"]:
+                e["bench"] /= split
         for sym, pos in list(acct["positions"].items()):
             bar = today.get(sym)
             if bar:
@@ -85,24 +129,14 @@ def advance(acct, market, history, benchmark, max_pct):
                     pos["shares"] *= bar["split"]
                     pos["last"] /= bar["split"]
                 acct["cash"] += pos["shares"] * bar.get("dividend", 0)
-        split = today[benchmark].get("split")
-        if split:  # 大盤 ETF 分割時，同步調整已記錄的基準價
-            for e in acct["equity"]:
-                e["bench"] /= split
-        opened = datetime.combine(datetime.fromisoformat(date).date(), OPEN[market], ZONES[market])
-        waiting = []
-        opens = {s: b["open"] for s, b in today.items()}
-        for order in sorted(acct["pending"], key=lambda o: o["action"] != "sell"):  # 先賣後買
-            if datetime.fromisoformat(order["created"]) < opened and order["symbol"] in today:
-                fill(acct, market, order, today[order["symbol"]]["open"], date, max_pct, opens)
-            else:
-                waiting.append(order)
-        acct["pending"] = waiting
+        fill_pending(acct, market, today, date, max_pct)
         for sym, pos in acct["positions"].items():
             if sym in today:
                 pos["last"] = today[sym]["close"]
         value = acct["cash"] + sum(p["shares"] * p["last"] for p in acct["positions"].values())
-        acct["equity"].append({"date": date, "value": round(value, 2), "bench": today[benchmark]["close"]})
+        bench_close = bench_bar["close"] if bench_bar else (acct["equity"][-1]["bench"] if acct["equity"] else None)
+        if bench_close is not None:
+            acct["equity"].append({"date": date, "value": round(value, 2), "bench": bench_close})
         acct["last_date"] = date
 
 
