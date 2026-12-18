@@ -3,6 +3,7 @@ from datetime import datetime, time
 import technical
 from zoneinfo import ZoneInfo
 
+DIV_TAX = {"TW": 0.0, "US": 0.30}  # 美股現金股利對非美國居民預扣 30%
 ZONES = {"TW": ZoneInfo("Asia/Taipei"), "US": ZoneInfo("America/New_York")}
 OPEN = {"TW": time(9, 0), "US": time(9, 30)}
 # 收盤後多留緩衝，避免把盤中價格當收盤價
@@ -98,7 +99,7 @@ def fill(acct, market, order, price, date, max_pct, prices, extra=None):
         else:
             pos["half"] = True  # 已經先賣過一部分（停利）
     trade = {"date": date, "symbol": sym, "action": order["action"], "shares": shares,
-             "price": round(price, 2), "pnl": pnl, "reason": order.get("reason", ""), "kind": order.get("kind")}
+             "price": round(price, 2), "pnl": pnl, "reason": order.get("reason", ""), "kind": order.get("kind"), "type": order.get("kind") or order.get("sell_type")}
     trade.update(extra or {})
     acct["trades"].append(trade)
     return True
@@ -146,7 +147,7 @@ def advance(acct, market, history, benchmark, max_pct, calendar=None):
                 if bar.get("split"):
                     pos["shares"] *= bar["split"]
                     pos["last"] /= bar["split"]
-                acct["cash"] += pos["shares"] * bar.get("dividend", 0)
+                acct["cash"] += pos["shares"] * bar.get("dividend", 0) * (1 - DIV_TAX[market])
         fill_pending(acct, market, today, date, max_pct)
         for sym, pos in acct["positions"].items():
             if sym in today:

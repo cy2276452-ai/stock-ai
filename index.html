@@ -114,9 +114,15 @@ function render(){
     (todayTrades.length?`<p><b>最近的盤中成交</b></p>`+table(["日期","時間","標的","動作","股數","價格"],todayTrades.map(t=>[t.date,esc(t.time||""),name(t.symbol),act(t.action),num(t.shares),num(t.price)])):"")+
     (acct.trades.length?"":`<p class="mute">上線後還沒有任何成交，所以報酬是 0。下方「最新報價」的漲跌是市場行情，不是阿智的損益。</p>`));
   const statusCard=ls?`<p class="mute"><b>${esc(m.name)}${ls.open?"盤中":"休市中"}</b>（當地時間 ${esc(ls.time)}）${esc(ls.note||"")}</p>`:"";
+  const rv=(D.review||{})[market], di=(D.data_issues||{})[market]||[], fx=(D.fx||{}).USDTWD;
+  const reviewBox=rv&&rv.days?card("績效檢討與可信度",`<p><b>${esc(rv.level)}</b>（已運行 ${rv.days} 個交易日、已結算 ${rv.closed} 筆）</p>`+rv.notes.map(x=>`<p>・${esc(x)}</p>`).join("")+(rv.by.length?table(["賣出原因","筆數","損益合計"],rv.by.map(b=>[esc(b.type),b.n,num(b.pnl)])):"")+((rv.monthly||[]).length?table(["月份","阿智","大盤 ETF","交易數"],rv.monthly.map(r=>[esc(r.month),pct(r.ret),pct(r.bench),r.trades])):"")+'<p class="mute">統計僅供學習，不是投資建議。</p>'):"";
   const env=(D.env||{})[market], ev=(D.events||{})[market]||{};
   const headCard=j&&j.headline?`<div class="card"><b>📌 一句話：</b>${esc(j.headline)}</div>`:"";
-  const envCard=env?`<p class="mute"><b>大盤環境：${esc(env.regime)}</b>｜目前持股 ${Math.round(env.expo*100)}%（上限 ${Math.round(env.cap*100)}%）${env.brake?`｜<span class="down">${esc(env.brake)}</span>`:""}${Object.keys(ev).length?`｜財報日：${Object.entries(ev).map(([s,e])=>`${esc(D.names[s]||s)} ${esc(e.earnings)}`).join("、")}`:""}</p>`:"";
+  const envCard=env?`<p class="mute"><b>大盤環境：${esc(env.regime)}</b>｜目前持股 ${Math.round(env.expo*100)}%（上限 ${Math.round(env.cap*100)}%）${env.brake?`｜<span class="down">${esc(env.brake)}</span>`:""}${Object.keys(ev).length?`｜財報日：${Object.entries(ev).map(([s,e])=>`${esc(D.names[s]||s)} ${esc(e.earnings)}`).join("、")}`:""}${di.length?`｜資料異常已排除：${di.map(x=>esc(D.names[x.symbol]||x.symbol)).join("、")}`:""}${market==="US"&&fx?`｜匯率 1 USD ≈ ${fx.toFixed(2)} TWD`:""}</p>`:"";
+  const en=j&&j.entry_view;
+  const entryCard=card("現在適合入場嗎？",`<p><b>程式判斷的大盤環境：${env?esc(env.regime):"—"}</b>${env?`（持股上限 ${Math.round(env.cap*100)}%，目前 ${Math.round(env.expo*100)}%）`:""}</p>`+(en&&en.verdict?`<p><b>阿智的看法：${esc(en.verdict)}</b><br>${esc(en.reason)}</p><p class="mute">加碼／退場條件：${esc(en.triggers)}</p>`:'<div class="mute">尚未有 AI 判斷</div>')+'<p class="mute">這是模擬判斷，用來參考與學習，不是買賣建議。</p>');
+  const ab=D.arb;
+  const arbCard=market==="TW"&&ab?card("套利觀察：台積電 ADR 價差",`<p>TSM（美股）折算台幣後，相對 2330 <b>${ab.premium>=0?"溢價":"折價"} ${Math.abs(ab.premium).toFixed(1)}%</b>；近 60 日平均 ${ab.avg.toFixed(1)}%，偏離程度 z=${ab.z.toFixed(1)}（${esc(ab.note)}）。資料日期 ${esc(ab.asof)}。</p><p class="mute">這只是觀察工具，不會自動下單。真正無風險的套利需要即時報價、極低成本與大額資金，一般投資人做不到；兩邊收盤時間不同，價差也含有時間差。比較適合當作美股與台股情緒的溫度計。</p>`):"";
   const holdReview=card("持股檢視：續抱還是賣？",(j&&j.hold_review||[]).map(h=>`<p><b>${name(h.symbol)}：${esc(h.decision)}</b><br>${esc(h.reason)}<br><span class="mute">接下來盯：${esc(h.watch)}</span></p>`).join("")||'<div class="mute">目前沒有持股，或尚未判斷</div>');
   const rejCard=(j&&j.rejected||[]).length?card("為什麼沒買／沒賣",j.rejected.map(r=>`<p>・<b>${act(r.action)} ${name(r.symbol)}</b>：${esc(r.reason)}</p>`).join("")+'<p class="mute">這些是想下、但被風控規則擋下的單。新手可以從這裡學到「什麼情況不該動」。</p>'):"";
   const rs=(D.rule_stats||{})[market], as=(D.stats||{})[market];
@@ -136,12 +142,12 @@ function render(){
     (latest?`<p class="mute">依 ${latest} 收盤資料預測下一個交易日</p>`+fc.filter(f=>f.base_date===latest).map(f=>`<div class="mute">・${name(f.symbol)}：${esc(f.reason)}</div>`).join(""):'<div class="mute">需要設定 AI 金鑰才會預測</div>')+
     (fs?`<p><b>漲跌命中率 ${fs.hit_rate}%</b>（${fs.count} 次）；同期「全部猜漲」為 ${fs.always_up}%<br>高低點平均誤差 ${fs.range_err}%；「照抄前一天高低點」為 ${fs.naive_err}%</p><p class="mute">命中率要高過全部猜漲、誤差要低過照抄，才代表預測有用。次數少於 100 時，數字多半只是運氣。</p>`:"")+
     table(["日期","標的","預測","實際","結果"],fc.filter(f=>f.result&&!f.result.void).slice(-30).reverse().map(f=>[f.result.date,name(f.symbol),`${esc(f.direction)} ${num(f.low)}～${num(f.high)}`,`${pct(f.result.chg)} ${num(f.result.low)}～${num(f.result.high)}`,f.result.hit==null?"平盤":f.result.hit?"✓ 中":"✗ 錯"])));
-  $("app").innerHTML=unknown+GUIDE+headCard+statusCard+envCard+holdCard+
+  $("app").innerHTML=unknown+GUIDE+headCard+entryCard+statusCard+envCard+holdCard+
     card(`${esc(D.config.investor_name)}的最新判斷`,j?thought(j,true):'<div class="mute">尚未做出決定</div>')+
     holdReview+rejCard+reviewCard+pickCard+sectorCard+analogyCard+expCard+forecastCard+scan+
     card("最新報價（市場行情，不是阿智的損益）",table(["標的","價格","今日漲跌","日期"],(D.quotes[market]||[]).map(q=>[`${esc(q.name)} <span class="mute">${esc(q.symbol)}</span>`,num(q.close),pct(q.chg),q.date+(q.live?" 盤中":"")]))+`<p class="mute">盤中報價約延遲 15 到 20 分鐘，排程每 30 分鐘更新；按上方按鈕會立刻更新並讓阿智重新判斷。</p>`)+
     card("交易紀錄",table(["日期","標的","動作","股數","價格","損益","賣後 5／20 日","理由"],[...acct.trades].reverse().slice(0,50).map(t=>[t.date+(t.time?" "+esc(t.time):""),name(t.symbol),act(t.action),num(t.shares),num(t.price),num(t.pnl),t.action==="sell"?`${t.after5==null?"—":pct(t.after5)} ／ ${t.after20==null?"—":pct(t.after20)}`:"—",`<div style="white-space:normal;min-width:260px;text-align:left">${t.kind?`<span class="tag">${esc(t.kind)}</span> `:""}${esc(t.reason)}</div>`])))+
-    card(`上線後實績（${esc(m.currency)}）`,boxes(D.stats[market])+chart(acct.equity))+ruleCard+
+    card(`上線後實績（${esc(m.currency)}）`,boxes(D.stats[market])+chart(acct.equity))+ruleCard+reviewBox+arbCard+
     card("過去的想法",entries.slice(1,20).map(x=>`<details><summary>${esc(x.date)} ${label(x)}（${esc(x.sentiment)}）</summary>${thought(x,false)}</details>`).join("")||'<div class="mute">還沒有更早的紀錄</div>')+
     card("新聞與論壇",Object.entries(D.feed_status).map(([src,n])=>`<details><summary>${esc(src)}（${n?`${n} 篇，讀到內文 ${D.news.filter(x=>x.source===src&&x.full).length} 篇`:"本次抓取失敗"}）</summary>${D.news.filter(x=>x.source===src).map(x=>`<div>・${/^https?:/.test(x.link)?`<a href="${esc(x.link)}" target="_blank" rel="noopener">${esc(x.title)}</a>`:esc(x.title)}</div>`).join("")}</details>`).join(""))+
     `<details class="card"><summary><b>規則策略的歷史回測（不是阿智的成績）</b></summary>${D.backtest[market]?boxes(D.backtest[market].stats)+chart(D.backtest[market].equity)+'<p class="mute">這是用固定的均線規則，對過去兩年資料模擬的結果，不含 AI，也不是上線後的實績。追蹤清單是現在挑的股票，成績會偏樂觀。</p>':'<div class="mute">資料不足</div>'}</details>`;

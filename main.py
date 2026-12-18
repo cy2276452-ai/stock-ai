@@ -2,7 +2,7 @@
 import html, json, math, os, re, sys, time
 from datetime import datetime, timezone
 import feedparser, requests, trafilatura, yfinance as yf
-import experience, sim, stocks, technical
+import arbitrage, experience, review, sim, stocks, technical, validate
 
 UA = {"User-Agent": "Mozilla/5.0 (stock-ai personal project)"}
 
@@ -13,6 +13,18 @@ def load(path, default):
             return json.load(f)
     except FileNotFoundError:
         return default
+    except ValueError:  # 檔案損毀：data.json 改用最近的備份
+        print(f"{path} 內容損毀", file=sys.stderr)
+        if path == "data.json":
+            import glob
+            for b in sorted(glob.glob("backups/weekly/*.json"), reverse=True) + sorted(glob.glob("backups/monthly/*.json"), reverse=True):
+                try:
+                    with open(b, encoding="utf-8") as f:
+                        print(f"改用備份 {b}", file=sys.stderr)
+                        return json.load(f)
+                except ValueError:
+                    continue
+        raise
 
 
 def to_bars(df):
@@ -145,7 +157,7 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
 避免追高：標的今天已大漲 7% 以上，或 5 日漲幅超過 20%，除非有明確事件與停損位，否則不要買進，並在 reason 說明。
 技術分析：每個下單與推薦都要用白話解說 K 線與指標，寫出看到什麼型態、在趨勢的什麼位置、量能有沒有配合、指標是否互相印證，以及什麼情況代表判斷失效，並給出支撐、壓力與停損價。
 買賣點規則：每個 buy 都要給買進區間（不追高，現價高於區間上緣就先等、不下單）、停損價（設在型態低點或關鍵均線下方，虧損不超過 8%）、停利價（至少是停損距離的 1.5 倍以上）。每個 sell 都要說清楚為什麼賣（停損、停利、趨勢轉弱、消息面改變或換股）以及賣在這個價位的理由。程式會複查：風險報酬比低於 1.5 的買單會被取消，下單金額會依停損距離縮小，使停損時虧損不超過總資產 1.5%。plain 欄位寫給完全沒看過股票的新手，禁止直接丟術語，要用生活化比喻。
-像真人一樣持股：你是波段投資人，買進後預設持有 2 到 8 週，不是每天進出。每次先逐一檢視每檔持股並寫進 hold_review：當初買進的理由（thesis）還成立嗎？成立就續抱，小幅波動不要賣，也不要因為賺了一點就急著賣。賣出時在 sell_type 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損，或其他，並說清楚理由。真人投資偶爾也會短進短出（例如消息利多追到急漲後見好就收、買錯了立刻認錯），只要有具體理由就可以，但要算進手續費與稅，不要為了動而動。每個 buy 都要寫 thesis（為什麼買、預期抱多久、什麼情況代表想錯了）。第一次買進程式會自動只買一半，論點仍在且走勢確認（回測支撐後轉強、或突破帶量）再加碼。
+像真人一樣持股：你是波段投資人，買進後預設持有 2 到 8 週，不是每天進出。每次先逐一檢視每檔持股並寫進 hold_review：當初買進的理由（thesis）還成立嗎？成立就續抱，小幅波動不要賣，也不要因為賺了一點就急著賣。賣出時在 sell_type 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損，或其他，並說清楚理由。真人投資偶爾也會短進短出（例如消息利多追到急漲後見好就收、買錯了立刻認錯），只要有具體理由就可以，但要算進手續費與稅，不要為了動而動。每個 buy 都要寫 thesis（為什麼買、預期抱多久、什麼情況代表想錯了）。第一次買進程式會自動只買一半，論點仍在且走勢確認（回測支撐後轉強、或突破帶量）再加碼。ETF（台股 0050、0056、00878，美股 SPY、QQQ）和現金一樣是正式選項：大盤偏空或沒把握時可以用 ETF 或現金取代個股，目標是讓資金在風險可控下穩健成長，不是一定要打敗大盤。entry_view 要明確回答：現在該不該入場（含 ETF）、要分幾批、什麼訊號出現才加碼、什麼情況要退場。
 
 分析方法：逐篇讀內文，分辨已發生的事實、公司或官方說法、市場傳聞與個人意見；論壇貼文可信度最低。
 比對多個來源，想清楚事件如何影響營收、成本、資金或市場情緒，以及股價是否可能早已反應。
@@ -161,11 +173,11 @@ def ask_ai(cfg, key, market, acct, history, news, memory, past, lessons, events,
  "review": "整體檢討",
  "reviews": [{{"symbol": "代號", "verdict": "正確 或 錯誤 或 尚未確定", "reason": "實際發生什麼、當初判斷為何對或錯", "lesson": "下次怎麼做"}}],
  "orders": [{{"symbol": "代號", "action": "buy 或 sell", "weight": 0到1, "reason": "引用具體新聞與數據說明原因，並寫出什麼情況代表判斷錯誤", "technical": "K線與技術面白話解說", "thesis": "只有 buy 填：一句話論點，為什麼買、預期持有多久、什麼情況代表想錯了", "sell_type": "只有 sell 填：停損、停利、趨勢轉弱、論點改變、換股、短線獲利了結、短線停損 或 其他", "plain": "新手版：不用術語、國中生也聽得懂，2到4句，說清楚為什麼現在買或賣", "entry_note": "買在哪個價位比較好、為什麼，現價不理想要等什麼", "exit_plan": "之後什麼情況賣、賣在哪個價位、為什麼；若是賣出單，說明為什麼賣、賣在這個價的理由", "levels": {{"support": 支撐價, "resistance": 壓力價, "buy_low": 理想買進區下緣, "buy_high": 理想買進區上緣, "stop": 停損價, "target": 第一個停利價}}, "sources": [文章編號]}}],
- "hold_reason": "沒有下單或其他標的不動的原因", "headline": "一句白話總結今天的決定（給新手看，30字內）", "hold_review": [{{"symbol": "每一檔持股都要有", "decision": "續抱 或 減碼 或 賣出", "reason": "當初的買進論點還成立嗎？用最新價格與消息說明", "watch": "接下來要盯什麼、什麼情況會改變決定"}}]{forecast_spec}}}
+ "hold_reason": "沒有下單或其他標的不動的原因", "headline": "一句白話總結今天的決定（給新手看，30字內）", "entry_view": {{"verdict": "分批入場 或 小量試單 或 先觀望 或 減碼防守", "reason": "為什麼現在是這個判斷", "triggers": "什麼訊號出現才加碼或進場、什麼情況要退場"}}, "hold_review": [{{"symbol": "每一檔持股都要有", "decision": "續抱 或 減碼 或 賣出", "reason": "當初的買進論點還成立嗎？用最新價格與消息說明", "watch": "接下來要盯什麼、什麼情況會改變決定"}}]{forecast_spec}}}
 {forecast_rule}sectors 列 2 到 4 個，picks 最多 5 檔（沒有值得推薦的就留空），下單需與推薦一致。
 reviews 要涵蓋每一檔持股、最近賣出的交易，以及最近預測錯誤的標的；第一次沒有紀錄就留空。
 buy 的 weight 是投入金額占總資產比例；sell 的 weight 是賣出該持股的比例。"""
-    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json"}}
+    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}}
     for model in cfg["gemini_models"]:
         for attempt in range(2):
             try:
@@ -212,6 +224,8 @@ def clean(result, stocks):
     out = {k: str(result.get(k, "")) for k in ("world", "sentiment", "review", "hold_reason")}
     out["orders"] = orders
     out["headline"] = str(result.get("headline", ""))
+    ev_ = result.get("entry_view") if isinstance(result.get("entry_view"), dict) else {}
+    out["entry_view"] = {k: str(ev_.get(k, "")) for k in ("verdict", "reason", "triggers")}
     rows = lambda key: [x for x in result.get(key) or [] if isinstance(x, dict)]
     text = lambda x, *keys: {k: str(x.get(k, "")) for k in keys}
     out["sectors"] = [dict(text(x, "name", "view", "reason"), sources=x.get("sources"),
@@ -291,6 +305,26 @@ def _rets(bars):
     return [b / a - 1 for a, b in zip(c, c[1:])]
 
 
+def fund_check(sym, ctx):
+    """基本面濾網：虧損、營收大幅衰退的公司不新買。抓不到資料（ETF、台股常見）就放行。"""
+    today = datetime.now(timezone.utc).date()
+    c = ctx["fund"].get(sym)
+    if not c or (today - datetime.fromisoformat(c["date"]).date()).days > 7:
+        c = {"date": today.isoformat(), "ok": True, "why": ""}
+        try:
+            info = yf.Ticker(sym).info or {}
+            eps, pm, rg = info.get("trailingEps"), info.get("profitMargins"), info.get("revenueGrowth")
+            if info.get("quoteType") == "EQUITY":
+                if (eps is not None and eps < 0) or (pm is not None and pm < 0):
+                    c.update(ok=False, why="公司目前虧損（EPS 或淨利率為負），基本面濾網不新買。")
+                elif rg is not None and rg < -0.10:
+                    c.update(ok=False, why=f"營收年減 {abs(rg) * 100:.0f}%，基本面轉弱，不新買。")
+        except Exception:
+            pass
+        ctx["fund"][sym] = c
+    return c["ok"], c["why"]
+
+
 def limit_orders(acct, result, history, ctx):
     """風控關卡：買：看大盤、看煞車、首次只買一半、總持股與同類股上限、財報前不買、每天最多新建兩檔。賣：不限制持有天數。被擋下的單記在 rejected。"""
     (regime_name, mult, cap), (bmult, bnote) = ctx["reg"], ctx["brk"]
@@ -313,10 +347,13 @@ def limit_orders(acct, result, history, ctx):
             continue
         w = o["weight"] * mult * bmult
         near = ev.get(sym) and 0 <= (datetime.fromisoformat(ev[sym]["earnings"]).date() - today).days <= 3
+        fq = fund_check(sym, ctx) if ctx.get("use_fund") and not pos else (True, "")
         if bmult == 0:
             no(o, bnote)
         elif near:
             no(o, f"{ev[sym]['earnings']} 就要公布財報，結果不確定，財報前不新買。")
+        elif not fq[0]:
+            no(o, fq[1])
         elif regime_name == "偏空" and o["levels"].get("rr", 0) < 2:
             no(o, "大盤偏空（跌破季線），只做風險報酬比 2 以上的單，這筆不夠。")
         elif not pos and new_buys >= 2:
@@ -382,7 +419,29 @@ def execute_live(acct, market, orders, today_bars, today, hhmm, max_pct):
             o["status"] = "已成交" if ok else "未成交（資金、持股或比重不足）"
 
 
+def remember(data, market, date, lesson):
+    """教訓永久保存（最多 500 條），不會隨著日誌被截斷而消失。"""
+    store = data.setdefault("lessons", {}).setdefault(market, [])
+    if lesson and all(x["lesson"] != lesson for x in store):
+        store.append({"date": date, "lesson": lesson})
+        del store[:-500]
+
+
+def get_arb(data, now):
+    old = data.get("arb") or {}
+    if old.get("fetched") and (now - datetime.fromisoformat(old["fetched"])).total_seconds() < 6 * 3600:
+        return
+    try:
+        res = arbitrage.adr_premium(get_history("TSM"), get_history("2330.TW"), get_history("TWD=X"))
+        if res:
+            data["arb"] = dict(res, fetched=now.isoformat())
+    except Exception as e:
+        print(f"套利觀察失敗: {e}", file=sys.stderr)
+
+
 def log(data, result, market, date, model, **extra):
+    for r in result.get("reviews", []):
+        remember(data, market, date, r.get("lesson"))
     data["journal"] = (data["journal"] + [dict(result, market=market, date=date, model=model, **extra)])[-300:]
 
 
@@ -406,8 +465,7 @@ def main(now=None):
         cache = data.setdefault("universe", {})
         if market == "TW":
             found = stocks.tw_hot(cfg["tw_scan_size"])
-            if found:
-                cache[market] = found
+            cache[market] = {**cfg.get("tw_etfs", {}), **(found or cache.get(market, {}))}  # 台股 ETF 也是正式選項
             data["scan_failed"] = not found
         else:
             cache[market] = {s: s for s in cfg["us_universe"]}
@@ -418,11 +476,20 @@ def main(now=None):
     data["experience"] = experience.build("經驗事件.json", data.get("experience", {}), get_history)
     data["quotes"], data["backtest"] = data.get("quotes", {}), data.get("backtest", {})
     updated, notes = 0, []
+    try:
+        fx = yf.Ticker("TWD=X").history(period="5d")["Close"].dropna()
+        if len(fx):
+            data["fx"] = {"USDTWD": round(float(fx.iloc[-1]), 3)}  # 只做參考顯示，績效仍以各市場幣別計算
+    except Exception as e:
+        print(f"匯率抓取失敗: {e}", file=sys.stderr)
+    get_arb(data, now)
 
     for market, m in cfg["markets"].items():
         symbols = list(dict.fromkeys([m["index"], m["benchmark"], *m["stocks"]]))
         must = {m["index"], m["benchmark"], *m["watch"]}
         raw = get_histories(symbols, must)
+        raw, bad = validate.screen(market, raw, now)  # 價格資料有異常的股票整檔排除
+        data.setdefault("data_issues", {})[market] = bad
         history = {s: sim.complete_bars(market, b, now) for s, b in raw.items()}
         bench = history[m["benchmark"]]
         held = data["accounts"].get(market, {}).get("positions", {})
@@ -470,15 +537,24 @@ def main(now=None):
         memory = big + done[-60:]
         playbook = data.setdefault("playbook", {}).setdefault(market, [])
         past = [dict(f, result=f["result"]) for f in forecasts if f.get("result") and not f["result"].get("void")][-40:]
-        lessons = [r["lesson"] for j in data["journal"] if j["market"] == market for r in j.get("reviews", [])][-20:]
+        for j in data["journal"]:
+            if j["market"] == market:
+                for r in j.get("reviews", []):
+                    remember(data, market, j["date"], r.get("lesson"))
+        lessons = [x["lesson"] for x in data.get("lessons", {}).get(market, [])][-20:]
         reg, brk = sim.regime(history.get(m["index"], [])), sim.brake(acct)
         total_now = acct["cash"] + sum(p["shares"] * p["last"] for p in acct["positions"].values())
         expo = sum(p["shares"] * p["last"] for p in acct["positions"].values()) / total_now
-        ctx = {"reg": reg, "brk": brk, "events": {}}
+        ctx = {"reg": reg, "brk": brk, "events": {}, "fund": data.setdefault("fundamentals", {}), "use_fund": cfg.get("fundamental_filter", True)}
         data.setdefault("events", {})[market] = ctx["events"]
         data.setdefault("env", {})[market] = {"regime": reg[0], "cap": reg[2], "expo": round(expo, 3), "brake": brk[1]}
+        mon = review.monthly(acct)[-6:]
+        mon_note = ("月度成績單（阿智%／大盤ETF%）：" + "、".join(f"{r['month']} {r['ret']}／{r['bench']}" for r in mon) + "。") if mon else ""
+        ab = data.get("arb")
+        arb_note = (f"台積電 ADR 對 2330 溢價 {ab['premium']}%（近60日平均 {ab['avg']}%，{ab['note']}），只是情緒參考，不是交易訊號。"
+                    if market == "TW" and ab else "")
         env = (f"大盤環境：{reg[0]}（新買進比重 ×{reg[1]}，總持股上限 {reg[2]:.0%}，目前持股 {expo:.0%}）。{brk[1]}"
-               "偏空時要多留現金，寧可少做。")
+               "偏空時要多留現金，寧可少做。" + mon_note + arb_note)
         ask = lambda hist, live=None: ask_ai(cfg, key, market, acct, hist, news, memory, past, lessons,
                                               data["experience"].get(market, []), playbook, m["watch"], live, env)
 
@@ -589,11 +665,13 @@ def main(now=None):
     notify("\n\n".join(notes))
     data["stats"] = {k: sim.stats(a) for k, a in data["accounts"].items()}
     data["rule_stats"] = {k: sim.stats(a) for k, a in data.get("rule", {}).items()}
+    data["review"] = {k: review.report(a, data["rule_stats"].get(k), data["stats"].get(k)) for k, a in data["accounts"].items()}
     data["forecast_stats"] = {k: sim.forecast_stats(v) for k, v in data.get("forecasts", {}).items()}
     data["updated"] = now.isoformat()
     data["config"] = {"investor_name": cfg["investor_name"], "markets": cfg["markets"]}
-    with open("data.json", "w", encoding="utf-8") as f:
+    with open("data.json.tmp", "w", encoding="utf-8") as f:  # 先寫暫存檔再替換，避免寫到一半損毀
         json.dump(data, f, ensure_ascii=False, allow_nan=False)
+    os.replace("data.json.tmp", "data.json")
     print("完成")
 
 
