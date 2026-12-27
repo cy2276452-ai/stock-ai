@@ -73,7 +73,10 @@ def fill(acct, market, order, price, date, max_pct, prices, extra=None):
         else:
             acct["positions"][sym] = {"shares": shares, "cost": cost, "last": price, "opened": date}
         lv, cur = order.get("levels") or {}, acct["positions"][sym]
+        old_stop = cur.get("stop") or 0
         cur.update({k: lv[k] for k in ("stop", "target") if lv.get(k)})
+        if old_stop > (cur.get("stop") or 0):
+            cur["stop"] = old_stop  # 加碼時停損只能往上移，不能往下放寬
         cur.pop("half", None)
         cur.setdefault("first", date)
         cur["peak"] = max(cur.get("peak", 0), price)
@@ -147,6 +150,9 @@ def advance(acct, market, history, benchmark, max_pct, calendar=None):
                 if bar.get("split"):
                     pos["shares"] *= bar["split"]
                     pos["last"] /= bar["split"]
+                    for k in ("stop", "target", "peak"):  # 價位也要跟著分割調整，否則會誤觸停損
+                        if pos.get(k):
+                            pos[k] = round(pos[k] / bar["split"], 2)
                 acct["cash"] += pos["shares"] * bar.get("dividend", 0) * (1 - DIV_TAX[market])
         fill_pending(acct, market, today, date, max_pct)
         for sym, pos in acct["positions"].items():
@@ -269,6 +275,15 @@ def backtest(market, cfg, history, max_pct):
     return {"stats": stats(acct), "equity": acct["equity"]}
 
 
+def was_above_ma60(bars, first):
+    """買進前一天到現在，收盤是否曾站上 60 日均線。從沒站上過的持股只看停損，避免一買進就被「跌破季線」賣掉。"""
+    if not first:
+        return True
+    start = next((i for i, b in enumerate(bars) if b["date"] >= first), len(bars))
+    closes = [b["close"] for b in bars]
+    return any(closes[i] >= sum(closes[i - 59:i + 1]) / 60 for i in range(max(59, start - 1), len(bars)))
+
+
 def exit_orders(acct, history, skip=()):
     """程式替持股盯賣點：觸及停損、達到停利、跌破季線就產生賣單，不靠 AI 記得。"""
     out = []
@@ -299,7 +314,7 @@ def exit_orders(acct, history, skip=()):
             plain = (f"漲到事先設定的目標 {target}，先賣一半把賺到的錢收進口袋，另一半繼續抱；"
                      "如果之後跌回成本價就保本出場，最差也不會虧。")
             plan = "剩下一半的賣點：跌回成本價、或跌破 60 日均線就全部賣出。"
-        elif ind and px < ind["ma60"]:
+        elif ind and px < ind["ma60"] and was_above_ma60(history[sym], p.get("first") or p.get("opened")):
             kind, w = "趨勢轉弱", 1
             why = f"收盤 {px:.2f} 跌破 60 日均線 {ind['ma60']}，中期趨勢轉弱，全部出場。"
             plain = ("60 日均線代表最近三個月買家的平均成本。跌到它下面，表示多數人都在賠錢，"

@@ -85,10 +85,65 @@ class Core(unittest.TestCase):
         a = sim.new_account(1_000_000, "2026-01-01")
         a["equity"] = [{"date": "2026-01-02", "value": 1_000_000, "bench": 1}]
         ctx = {"reg": ("偏空", 0.4, 0.4), "brk": (1.0, ""), "events": {}, "fund": {}, "use_fund": False}
-        r = {"orders": [{"symbol": "X", "action": "buy", "weight": 0.2, "levels": {"rr": 1.6}}], "rejected": []}
+        r = {"orders": [{"symbol": "X", "action": "buy", "weight": 0.2, "levels": {"rr": 1.4}}], "rejected": []}
         main.limit_orders(a, r, {"X": bars()}, ctx)
         self.assertEqual(r["orders"], [])
         self.assertTrue(r["rejected"])
+
+    def _ctx(self, reg=("偏空", 0.4, 0.4)):
+        return {"reg": reg, "brk": (1.0, ""), "events": {}, "fund": {}, "use_fund": False}
+
+    def test_bear_market_allows_small_buys(self):
+        import main
+        main.get_events = lambda s: {}
+        for w, want in ((0.15, 0.03), (0.10, 0.02), (0.05, 0.01)):
+            a = sim.new_account(1_000_000, "2026-01-01")
+            r = {"orders": [{"symbol": "X", "action": "buy", "weight": w, "levels": {"rr": 1.6}}]}
+            main.limit_orders(a, r, {"X": bars()}, self._ctx())
+            self.assertEqual([o["weight"] for o in r["orders"]], [want])
+        r = {"orders": [{"symbol": "X", "action": "buy", "weight": 0.03, "levels": {"rr": 1.6}}]}
+        main.limit_orders(sim.new_account(1_000_000, "2026-01-01"), r, {"X": bars()}, self._ctx())
+        self.assertIn("金額太小", r["rejected"][0]["reason"])
+
+    def test_stop_overrides_ai_and_works_without_ai(self):
+        import main
+        main.get_events = lambda s: {}
+        for ai in ({"action": "buy", "weight": 0.1}, {"action": "sell", "weight": 0.2}):
+            a = self._acct_with_pos()
+            a["positions"]["X"]["last"] = 89
+            r = {"orders": [dict(ai, symbol="X", levels={"rr": 3})]}
+            main.add_exits(a, r, {"X": bars()}, self._ctx())
+            self.assertEqual([(o["action"], o["weight"], o["kind"]) for o in r["orders"]], [("sell", 1, "自動停損")])
+        a = self._acct_with_pos()
+        a["positions"]["X"]["last"] = 89
+        main.guard_exits(a, {"X": bars()})
+        first = a["pending"][0]["created"]
+        main.guard_exits(a, {"X": bars()})
+        self.assertEqual([(o["kind"], o["created"]) for o in a["pending"]], [("自動停損", first)])
+
+    def test_stop_only_moves_up_when_adding(self):
+        a = self._acct_with_pos()
+        for new, want in ((80, 90), (95, 95)):
+            sim.fill(a, "TW", {"symbol": "X", "action": "buy", "weight": 0.02, "levels": {"stop": new, "target": 140}}, 100, "2026-02-03", 0.25, {})
+            self.assertEqual(a["positions"]["X"]["stop"], want)
+
+    def test_split_adjusts_stop(self):
+        a = self._acct_with_pos()
+        a["last_date"] = "2026-02-01"
+        h = [dict(b, date=d, open=25, high=25, low=25, close=25, split=s) for b, d, s in zip(bars(2), ("2026-02-01", "2026-02-02"), (0, 4))]
+        sim.advance(a, "TW", {"X": h, "BM": [dict(b, split=0) for b in h]}, "BM", 0.25)
+        self.assertEqual((a["positions"]["X"]["stop"], a["positions"]["X"]["target"]), (22.5, 32.5))
+
+    def test_no_instant_trend_exit_when_bought_below_ma60(self):
+        down = [dict(b, close=300 - i, open=300 - i, high=301 - i, low=299 - i) for i, b in enumerate(bars(120))]
+        px = down[-1]["close"]
+        pos = {"shares": 10, "cost": px * 10, "last": px, "first": down[-1]["date"], "stop": px * 0.9}
+        a = sim.new_account(1000, "2026-01-01")
+        a["positions"]["X"] = pos
+        self.assertEqual(sim.exit_orders(a, {"X": down}), [])
+        rise = [dict(b, close=100 + i) for i, b in enumerate(bars(119))] + [dict(bars(120)[-1], close=150)]
+        a["positions"]["X"] = {"shares": 10, "cost": 1500, "last": 150, "first": rise[100]["date"], "stop": 100}
+        self.assertEqual(sim.exit_orders(a, {"X": rise})[0]["kind"], "趨勢轉弱")
 
     def test_arbitrage_premium(self):
         tsm = [dict(b, close=b["close"] * 5 / 32) for b in bars(80)]   # ADR 價 = 台股價 × 5 / 匯率

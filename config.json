@@ -9,6 +9,8 @@
   "max_picks": 8,
   "max_holdings": 8,
   "max_new_buys_per_day": 3,
+  "bear_min_rr": 1.5,
+  "min_order_pct": 0.01,
   "detail_count": 30,
   "chart_count": 24,
   "markets": {

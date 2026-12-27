@@ -328,6 +328,7 @@ def fund_check(sym, ctx):
 def limit_orders(acct, result, history, ctx):
     """風控關卡：買：看大盤、看煞車、首次只買一半、總持股與同類股上限、財報前不買、每天最多新建 max_new_buys_per_day 檔、持股最多 max_holdings 檔。賣：不限制持有天數。被擋下的單記在 rejected。"""
     (regime_name, mult, cap), (bmult, bnote) = ctx["reg"], ctx["brk"]
+    min_rr, min_w = ctx.get("bear_min_rr", 1.5), ctx.get("min_order_pct", 0.01)
     val = lambda p: p["shares"] * p["last"]
     total = acct["cash"] + sum(val(p) for p in acct["positions"].values())
     expo = sum(val(p) for p in acct["positions"].values()) / total
@@ -354,8 +355,8 @@ def limit_orders(acct, result, history, ctx):
             no(o, f"{ev[sym]['earnings']} 就要公布財報，結果不確定，財報前不新買。")
         elif not fq[0]:
             no(o, fq[1])
-        elif regime_name == "偏空" and o["levels"].get("rr", 0) < 2:
-            no(o, "大盤偏空（跌破季線），只做風險報酬比 2 以上的單，這筆不夠。")
+        elif regime_name == "偏空" and o["levels"].get("rr", 0) < min_rr:
+            no(o, f"大盤偏空（跌破季線），只做風險報酬比 {min_rr:g} 以上的單，這筆是 {o['levels'].get('rr', '—')}。")
         elif not pos and len(acct["positions"]) + new_buys >= ctx.get("max_holdings", 8):
             no(o, f"持股已達 {ctx.get('max_holdings', 8)} 檔上限，要買新的得先賣掉一檔。")
         elif not pos and new_buys >= ctx.get("max_new_buys", 3):
@@ -363,12 +364,19 @@ def limit_orders(acct, result, history, ctx):
         else:
             if not pos:
                 w *= 0.5  # 第一次只買計畫的一半，走勢確認後再加碼
+            if w < min_w - 1e-9:
+                no(o, f"金額太小：AI 給的比重 {o['weight']:.1%}，依大盤環境與分批規則縮小後只剩 {w:.1%}，低於最小下單 {min_w:.0%}。")
+                continue
             w = min(w, cap - expo)
             mine = _rets(history.get(sym, []))
             related = sum(h for s, h in held_w.items() if s != sym and _corr(mine, _rets(history.get(s, []))) > 0.75)
             w = min(w, 0.4 - related - held_w.get(sym, 0) * 0)
-            if w < 0.03:
+            if w < min_w - 1e-9:
                 no(o, f"買了會超過風控上限（大盤{regime_name}，總持股上限 {cap:.0%}，目前 {expo:.0%}；同走勢的股票合計上限 40%），不買。")
+                continue
+            px = (history.get(sym) or [{}])[-1].get("close")
+            if px and w * total < px:
+                no(o, f"金額不夠買一股：這筆約 {w * total:,.0f}，一股要 {px:,.2f}。")
                 continue
             o["weight"] = round(w, 3)
             expo += w
@@ -378,14 +386,32 @@ def limit_orders(acct, result, history, ctx):
 
 
 def add_exits(acct, result, history, ctx):
-    """程式的最後一關：補價位、盯停損停利，再套用風控限制。"""
+    """程式的最後一關：補價位、盯停損停利，再套用風控限制。觸及停損時，停損優先於 AI 的決定。"""
     for o in result["orders"]:
         if o["action"] == "buy" and not o.get("levels"):
             base = technical.plan(technical.analyze(history.get(o["symbol"], [])))
             if base:
-                o["levels"] = base
-    result["orders"] += sim.exit_orders(acct, history, {o["symbol"] for o in result["orders"]})
+                o["levels"] = dict(base, rr=2.0)  # plan() 的停利固定是停損距離的 2 倍
+    for e in sim.exit_orders(acct, history):
+        mine = next((o for o in result["orders"] if o["symbol"] == e["symbol"]), None)
+        if mine and (e["kind"] != "自動停損" or (mine["action"] == "sell" and mine["weight"] >= 0.999)):
+            continue  # 停利與趨勢轉弱尊重 AI 的決定；AI 已經要全賣也不用重複
+        if mine:
+            result["orders"].remove(mine)
+            result.setdefault("rejected", []).append({"symbol": mine["symbol"], "action": mine["action"],
+                                                      "reason": "這檔已跌破停損價，停損優先，改為全部賣出。"})
+        result["orders"].append(e)
     limit_orders(acct, result, history, ctx)
+
+
+def guard_exits(acct, history):
+    """AI 沒回應時仍要執行的賣單（停損、停利、趨勢轉弱），排到下一個開盤成交。已排好的全賣單不重排，避免錯過開盤。"""
+    for e in sim.exit_orders(acct, history):
+        same = [o for o in acct["pending"] if o["symbol"] == e["symbol"]]
+        if any(o["action"] == "sell" and o["weight"] >= e["weight"] for o in same):
+            continue
+        acct["pending"] = [o for o in acct["pending"] if o["symbol"] != e["symbol"]]
+        acct["pending"].append(dict(e, created=datetime.now(timezone.utc).isoformat()))
 
 
 def notify(text):
@@ -547,7 +573,8 @@ def main(now=None):
         reg, brk = sim.regime(history.get(m["index"], [])), sim.brake(acct)
         total_now = acct["cash"] + sum(p["shares"] * p["last"] for p in acct["positions"].values())
         expo = sum(p["shares"] * p["last"] for p in acct["positions"].values()) / total_now
-        ctx = {"reg": reg, "brk": brk, "events": {}, "max_new_buys": int(cfg.get("max_new_buys_per_day", 3)), "max_holdings": int(cfg.get("max_holdings", 8)), "fund": data.setdefault("fundamentals", {}), "use_fund": cfg.get("fundamental_filter", True)}
+        ctx = {"reg": reg, "brk": brk, "events": {}, "max_new_buys": int(cfg.get("max_new_buys_per_day", 3)), "max_holdings": int(cfg.get("max_holdings", 8)), "fund": data.setdefault("fundamentals", {}), "use_fund": cfg.get("fundamental_filter", True),
+               "bear_min_rr": float(cfg.get("bear_min_rr", 1.5)), "min_order_pct": float(cfg.get("min_order_pct", 0.01))}
         data.setdefault("events", {})[market] = ctx["events"]
         data.setdefault("env", {})[market] = {"regime": reg[0], "cap": reg[2], "expo": round(expo, 3), "brake": brk[1]}
         mon = review.monthly(acct)[-6:]
@@ -556,7 +583,9 @@ def main(now=None):
         arb_note = (f"台積電 ADR 對 2330 溢價 {ab['premium']}%（近60日平均 {ab['avg']}%，{ab['note']}），只是情緒參考，不是交易訊號。"
                     if market == "TW" and ab else "")
         env = (f"大盤環境：{reg[0]}（新買進比重 ×{reg[1]}，總持股上限 {reg[2]:.0%}，目前持股 {expo:.0%}）。{brk[1]}"
-               "偏空時要多留現金，寧可少做。" + mon_note + arb_note)
+               f"買單的風險報酬比至少 {max(1.5, ctx['bear_min_rr']) if reg[0] == '偏空' else 1.5:g}；停利價要設在合理的壓力位，不可為了過關硬拉高。"
+               f"weight 請填完整計畫的比重，程式會自動乘上大盤倍數、首次買進再減半，不要自己先打折；縮小後低於總資產 {ctx['min_order_pct']:.0%} 或不夠買一股會取消。"
+               "偏空時要多留現金，只挑最有把握的小量做。" + mon_note + arb_note)
         ask = lambda hist, live=None: ask_ai(cfg, key, market, acct, hist, news, memory, past, lessons,
                                               data["experience"].get(market, []), playbook, m["watch"], live, env)
 
@@ -564,7 +593,8 @@ def main(now=None):
         if acct["decided"] != last_day and not open_now:
             result, model = ask(history) if key else (None, None)
             if key and not result:
-                print(f"{m['name']} AI 暫時無法使用，下次再試", file=sys.stderr)
+                print(f"{m['name']} AI 暫時無法使用，下次再試；停損停利照常執行", file=sys.stderr)
+                guard_exits(acct, history)
             else:
                 if not result:
                     result = {"world": "尚未設定 AI 金鑰，目前使用均線規則交易，不分析新聞。", "sentiment": "—", "review": "",
@@ -598,6 +628,7 @@ def main(now=None):
                 for sym, pos in acct["positions"].items():
                     if sym in today_bars:
                         pos["last"] = today_bars[sym]["close"]
+            asked = False
             if not key:
                 status["note"] = "要設定 GEMINI_API_KEY，阿智才能判斷。"
             elif count["n"] >= live_max:
@@ -610,6 +641,7 @@ def main(now=None):
                     count["n"] -= 1
                     status["note"] = "AI 暫時無法使用，請稍後再按一次。"
                 else:
+                    asked = True
                     result.pop("forecasts", None)
                     if result.get("playbook"):
                         data["playbook"][market] = result["playbook"]
@@ -625,6 +657,13 @@ def main(now=None):
                         acct["pending"] = [dict(o, created=created, status="待下個交易日開盤成交") for o in result["orders"]]
                         status["note"] = f"休市中，已更新待成交單（第 {count['n']} 次）。"
                     log(data, result, market, today, model, kind="盤中" if open_now else "更新", time=hhmm)
+
+            if open_now and not asked:  # AI 這次沒判斷，停損仍然要執行
+                stops = [o for o in sim.exit_orders(acct, history) if o["kind"] == "自動停損"]
+                execute_live(acct, market, stops, today_bars, today, hhmm, max_pct)
+                n = sum(o["status"] == "已成交" for o in stops)
+                if n:
+                    status["note"] += f"程式已自動停損 {n} 筆。"
 
         latest = next((j for j in reversed(data["journal"]) if j["market"] == market), {})
         shown = dict.fromkeys([m["index"], *m["watch"], *acct["positions"], *(p["symbol"] for p in latest.get("picks", []))])
